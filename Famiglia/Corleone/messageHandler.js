@@ -10,3 +10,5 @@ import { extractButtonId } from "./buttons.js";
 
 const GROUP_TTL = 10 * 60 * 1000;
 const groupCache = new Map();
+export async function handleMessage() {}
+export function registerGroupCacheEvents() {}
