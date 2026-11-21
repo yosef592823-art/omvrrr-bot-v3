@@ -12,14 +12,25 @@ import QRCode from "qrcode";
 
 const PORT = Number(process.env.PORT || 3000);
 const AUTH_DIR = path.resolve("sessions/main");
+const CREDS_FILE = path.join(AUTH_DIR, "creds.json");
 
 let sock = null;
 let socketConnected = false;
 let latestQrDataUrl = null;
 let latestPairingCode = null;
 let statusText = "جاري تهيئة الاتصال...";
-let botStarted = false;
+let botProcess = null;
 let botHandedOff = false;
+let isClosingSocket = false;
+let retryTimer = null;
+
+function hasSavedSession() {
+  try {
+    return fs.existsSync(CREDS_FILE) && fs.statSync(CREDS_FILE).size > 0;
+  } catch {
+    return false;
+  }
+}
 
 function findBg() {
   const f = fs
@@ -34,45 +45,74 @@ function findBg() {
   return { full: path.resolve(f), mime };
 }
 
+function scheduleRetry(fn, delay) {
+  if (retryTimer) clearTimeout(retryTimer);
+  retryTimer = setTimeout(fn, delay);
+}
+
 async function closePairingSocket() {
+  if (isClosingSocket) return;
+  isClosingSocket = true;
+  if (retryTimer) {
+    clearTimeout(retryTimer);
+    retryTimer = null;
+  }
   const current = sock;
   sock = null;
   socketConnected = false;
-  if (!current) return;
-  try {
-    current.ev.removeAllListeners("connection.update");
-    current.ev.removeAllListeners("creds.update");
-  } catch (_) {}
-  try {
-    if (typeof current.end === "function") {
-      current.end(undefined);
-    }
-  } catch (_) {}
-  try {
-    if (current.ws && typeof current.ws.close === "function") {
-      current.ws.close();
-    }
-  } catch (_) {}
+  if (current) {
+    try {
+      current.ev.removeAllListeners("connection.update");
+      current.ev.removeAllListeners("creds.update");
+    } catch (_) {}
+    try {
+      if (typeof current.end === "function") {
+        current.end(undefined);
+      }
+    } catch (_) {}
+  }
+  isClosingSocket = false;
 }
 
-function startBot() {
-  if (botStarted || !fs.existsSync("index.js")) return;
-  botStarted = true;
+function startBotOnce() {
+  if (botProcess || !fs.existsSync("index.js")) return;
   botHandedOff = true;
-  statusText = "تم الربط! جاري تشغيل البوت...";
-  const ch = spawn(process.execPath, ["index.js"], {
+  statusText = "البوت الرئيسي يعمل الآن";
+
+  const childEnv = {
+    ...process.env,
+    BOT_CHILD_PROCESS: "1",
+    PORT: String(PORT + 1),
+  };
+
+  botProcess = spawn(process.execPath, ["index.js"], {
     stdio: "inherit",
-    env: process.env,
+    env: childEnv,
     cwd: process.cwd(),
   });
-  ch.on("exit", (code) => {
-    botStarted = false;
-    statusText = `توقف البوت (${code})`;
+
+  botProcess.on("exit", (code) => {
+    botProcess = null;
+    if (!hasSavedSession()) {
+      botHandedOff = false;
+      statusText = "تم فصل الجلسة، أعد الربط";
+      scheduleRetry(initSocket, 2000);
+    } else {
+      statusText = `إعادة تشغيل البوت (${code ?? 0})...`;
+      scheduleRetry(startBotOnce, 2500);
+    }
   });
 }
 
 async function initSocket() {
-  if (botHandedOff || botStarted) return;
+  if (botHandedOff || botProcess || isClosingSocket) return;
+
+  if (hasSavedSession()) {
+    statusText = "تم العثور على جلسة محفوظة، جاري تشغيل البوت...";
+    startBotOnce();
+    return;
+  }
+
   try {
     socketConnected = false;
     const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
@@ -90,7 +130,7 @@ async function initSocket() {
     sock.ev.on("creds.update", saveCreds);
 
     sock.ev.on("connection.update", async ({ connection, lastDisconnect, qr }) => {
-      if (botHandedOff) return;
+      if (botHandedOff || isClosingSocket) return;
 
       if (connection === "connecting") {
         socketConnected = true;
@@ -108,33 +148,34 @@ async function initSocket() {
       if (connection === "open") {
         latestQrDataUrl = null;
         latestPairingCode = null;
+        botHandedOff = true;
         statusText = "تم الربط! جاري تسليم الجلسة للبوت...";
         try {
           await saveCreds();
         } catch (_) {}
         await closePairingSocket();
         setTimeout(() => {
-          startBot();
+          startBotOnce();
         }, 1500);
         return;
       }
 
       if (connection === "close") {
         socketConnected = false;
-        if (botHandedOff) return;
+        if (botHandedOff || isClosingSocket) return;
         const statusCode = lastDisconnect?.error?.output?.statusCode;
         const loggedOut = statusCode === DisconnectReason.loggedOut;
         statusText = loggedOut ? "تم تسجيل الخروج" : "إعادة الاتصال...";
         if (!loggedOut) {
-          setTimeout(initSocket, 2500);
+          scheduleRetry(initSocket, 2500);
         }
       }
     });
   } catch (e) {
     socketConnected = false;
-    if (botHandedOff) return;
+    if (botHandedOff || isClosingSocket) return;
     statusText = `خطأ: ${e.message}`;
-    setTimeout(initSocket, 4000);
+    scheduleRetry(initSocket, 4000);
   }
 }
 
@@ -402,7 +443,9 @@ const server = http.createServer((req, res) => {
   res.end(htmlPage);
 });
 
-server.listen(PORT, () => {
-  console.log(`PAIR_WEB_RUNNING on http://localhost:${PORT}`);
-  initSocket();
-});
+if (process.env.BOT_CHILD_PROCESS !== "1") {
+  server.listen(PORT, () => {
+    console.log(`PAIR_WEB_RUNNING on http://localhost:${PORT}`);
+    initSocket();
+  });
+}
