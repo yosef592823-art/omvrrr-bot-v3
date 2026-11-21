@@ -20,24 +20,16 @@ import { handleMessage, registerGroupCacheEvents } from "./messageHandler.js";
 import { registerAntifeatures } from "./مضاد/index.js";
 import { initButtons } from "./buttons.js";
 
-// واتساب يحتاج لحظة بعد المصافحة قبل أن يقبل طلب الاقتران.
 const PAIRING_DELAY_MS = 3000;
-// لا تُغلق إلا مقبسًا لم يُفتح قط وليس في انتظار رمز اقتران.
 const CONNECTION_TIMEOUT_MS = 75_000;
-// بعد 515 (restart required) يبقى الخادم مرتبطًا بالجلسة القديمة للحظة؛ إعادة
-// الاتصال الفورية تُنتج مقبسًا "مفتوحًا" لا يستقبل رسائل (زومبي) يُسقَط بـ408
-// بعد ~50 ث. المهلة نفسها التي نجحت في السجل التجريبي (5 ث).
 const RESTART_DELAY_MS = config.reconnectDelay;
-// كشف المقبس الزومبي: مفتوح لكن الخادم لا يرد على أي استعلام.
 const ZOMBIE_CHECK_DELAY_MS = 6000;
 const ZOMBIE_PROBE_MS = 8000;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-/** إعادة اتصال واحدة لكل مجلد جلسة، فلا تتسابق إغلاقان. */
 const reconnectLocks = new Set();
 
-/** هل الخطأ يعني أن المقبس أُغلق؟ (واتساب يرد 428 "Connection Closed"). */
 export function isConnClosed(err) {
   const statusCode = err?.output?.statusCode ?? err?.data?.statusCode;
   if (statusCode === 428) return true;
@@ -46,12 +38,6 @@ export function isConnClosed(err) {
 
 const numOf = (sock) => String(sock?.user?.id || "").split(":")[0].split("@")[0];
 
-/**
- * سجّل المقبس الحيّ لكل رقم.
- *
- * إعادة الاتصال تُنشئ مقبسًا جديدًا وتترك القديم ميتًا؛ فالإرسال على القديم
- * يفشل بـ428. نحتفظ بأحدث مقبس لكل رقم لنعيد توجيه الإرسال إليه.
- */
 const liveRegistry = new Map();
 
 export function getLiveSocketFor(number) {
@@ -65,12 +51,6 @@ function trackLive(sock) {
   liveRegistry.set(num, sock);
 }
 
-/**
- * يضيف حالة الفتح للمقبس: `isOpen` و`waitForOpen()` و`markOpen/markClosed`.
- *
- * `waitForOpen` ضرورية بعد الربط: ينتظر واتساب لحظة قبل قبول الإرسال، فأي
- * أمر في تلك النافذة يفشل بـ428.
- */
 export function attachSocketState(sock) {
   sock.isOpen = false;
   sock.__num = numOf(sock);
@@ -106,7 +86,6 @@ export function attachSocketState(sock) {
   return sock;
 }
 
-/** ينتظر حتى يصبح مقبس هذا الرقم مفتوحًا، ويُعيده. */
 async function waitForLive(sock, timeoutMs = 30000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -121,10 +100,6 @@ async function waitForLive(sock, timeoutMs = 30000) {
   return null;
 }
 
-/**
- * يجعل دوال الإرسال الشبكية تُعيد المحاولة على المقبس الحيّ عند 428، بدل
- * إسقاط الأمر بخطأ "Connection Closed".
- */
 export function makeSendResilient(sock) {
   if (sock.__resilient) return sock;
   sock.__resilient = true;
@@ -159,13 +134,6 @@ export function makeSendResilient(sock) {
   return sock;
 }
 
-/**
- * يتحقق أن المقبس يستقبل فعلاً بعد "الاتصال".
- *
- * بعد 515 قد يُقبل الاتصال في طبقة WebSocket ويُكمل تسجيل الدخول، لكن الخادم
- * لا يُسلّم أي رسالة (مقبس زومبي). استعلام onWhatsApp يكشف ذلك: على مقبس سليم
- * يعود فورًا، وعلى زومبي لا يعود إطلاقًا.
- */
 export async function probeAlive(sock, timeoutMs = ZOMBIE_PROBE_MS) {
   if (typeof sock?.onWhatsApp !== "function") return true;
   const num = String(sock.user?.id || "").split(":")[0].split("@")[0];
@@ -184,7 +152,6 @@ export async function probeAlive(sock, timeoutMs = ZOMBIE_PROBE_MS) {
 
 const PAIRING_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTVWXYZ";
 
-/** Crockford base32 (بلا I وL وO وU) — سهل القراءة صوتيًا ولا يتشابه حرفاها. */
 function generatePairingCode() {
   const bytes = randomBytes(8);
   let code = "";
@@ -224,27 +191,43 @@ export async function useSQLiteAuthState(sessionDir) {
   if (!fs.existsSync(sessionDir)) fs.mkdirSync(sessionDir, { recursive: true });
 
   const authDb = openDatabase(path.join(sessionDir, "auth.db"));
-  authDb.pragma("journal_mode = WAL");
+  try {
+    authDb.pragma("journal_mode = WAL");
+    authDb.pragma("busy_timeout = 8000");
+  } catch {}
   authDb.exec(`CREATE TABLE IF NOT EXISTS auth (id TEXT PRIMARY KEY, data TEXT)`);
 
+  let closed = false;
+
   const readData = (id) => {
-    const row = authDb.prepare("SELECT data FROM auth WHERE id = ?").get(id);
-    return row ? JSON.parse(row.data, BufferJSON.reviver) : null;
+    if (closed) return null;
+    try {
+      const row = authDb.prepare("SELECT data FROM auth WHERE id = ?").get(id);
+      return row ? JSON.parse(row.data, BufferJSON.reviver) : null;
+    } catch {
+      return null;
+    }
   };
 
   const writeData = (data, id) => {
-    authDb
-      .prepare("INSERT OR REPLACE INTO auth (id, data) VALUES (?, ?)")
-      .run(id, JSON.stringify(data, BufferJSON.replacer));
+    if (closed) return;
+    try {
+      authDb
+        .prepare("INSERT OR REPLACE INTO auth (id, data) VALUES (?, ?)")
+        .run(id, JSON.stringify(data, BufferJSON.replacer));
+    } catch {}
   };
 
-  const removeData = (id) => authDb.prepare("DELETE FROM auth WHERE id = ?").run(id);
+  const removeData = (id) => {
+    if (closed) return;
+    try {
+      authDb.prepare("DELETE FROM auth WHERE id = ?").run(id);
+    } catch {}
+  };
 
   importFileAuthIntoDb(sessionDir, writeData, readData);
 
   const creds = readData("creds") || initAuthCreds();
-  // الحفظ فورًا حتى يحمل ملف الجلسة بيانات الاعتماد دائمًا، حتى لو لم تصل
-  // المصافحة إلى حد إطلاق creds.update.
   writeData(creds, "creds");
 
   return {
@@ -275,6 +258,8 @@ export async function useSQLiteAuthState(sessionDir) {
     },
     saveCreds: () => writeData(creds, "creds"),
     closeDb: () => {
+      if (closed) return;
+      closed = true;
       try {
         authDb.close();
       } catch {}
@@ -287,11 +272,17 @@ export async function clearSocketFiles(sessionDir) {
     const dbPath = path.join(sessionDir, "auth.db");
     if (fs.existsSync(dbPath)) {
       const db = openDatabase(dbPath);
-      const result = db.prepare("DELETE FROM auth WHERE id != 'creds'").run();
-      if (result.changes > 0) {
-        log.warn(`🗑️ نُظّفت ${result.changes} مفاتيح قديمة من [${path.basename(sessionDir)}]`);
+      try {
+        db.pragma("busy_timeout = 8000");
+        const result = db.prepare("DELETE FROM auth WHERE id != 'creds'").run();
+        if (result.changes > 0) {
+          log.warn(`🗑️ نُظّفت ${result.changes} مفاتيح قديمة من [${path.basename(sessionDir)}]`);
+        }
+      } finally {
+        try {
+          db.close();
+        } catch {}
       }
-      db.close();
     }
   } catch (e) {
     log.error(`تعذّر تنظيف مفاتيح الجلسة: ${e.message}`);
@@ -336,6 +327,7 @@ export async function createConnection({
       phone = chosenPhone;
       if (!phone) {
         log.error("رقم الهاتف مطلوب للاقتران.", "connection.js");
+        closeDb();
         return;
       }
     } else if (method === null) {
@@ -347,6 +339,7 @@ export async function createConnection({
   let connectionTimeout = null;
   let zombieTimer = null;
   let connected = false;
+  let closingSocket = false;
   const pendingMessages = [];
 
   const msgStore = new Map();
@@ -367,6 +360,22 @@ export async function createConnection({
       clearTimeout(zombieTimer);
       zombieTimer = null;
     }
+  }
+
+  function safeCloseSocket(err) {
+    if (closingSocket) return;
+    closingSocket = true;
+    clearConnTimeout();
+    try {
+      sock?.ev?.removeAllListeners?.("connection.update");
+      sock?.ev?.removeAllListeners?.("messages.upsert");
+      sock?.ev?.removeAllListeners?.("creds.update");
+    } catch {}
+    try {
+      if (typeof sock?.end === "function") {
+        sock.end(err);
+      }
+    } catch {}
   }
 
   async function flushPending() {
@@ -415,9 +424,7 @@ export async function createConnection({
       getMessage: async (key) => msgStore.get(`${key.remoteJid}:${key.id}`)?.message || undefined,
     });
   } catch (e) {
-    try {
-      closeDb();
-    } catch {}
+    closeDb();
     log.error(`[${botLabel}] فشل إنشاء الاتصال: ${e.message}`);
     if (_attempt < config.maxReconnectAttempts) return reconnect({});
     return;
@@ -445,9 +452,7 @@ export async function createConnection({
     connectionTimeout = setTimeout(() => {
       if (!connected) {
         log.warn(`[${botLabel}] انتهت مهلة الاتصال — إعادة المحاولة...`);
-        try {
-          sock.end(new Error("timeout"));
-        } catch {}
+        safeCloseSocket(new Error("timeout"));
       }
     }, CONNECTION_TIMEOUT_MS);
     connectionTimeout.unref?.();
@@ -464,6 +469,7 @@ export async function createConnection({
     if (connection === "open") {
       clearConnTimeout();
       connected = true;
+      closingSocket = false;
       sock.markOpen?.();
       log.ok(`[${botLabel}] ✅ متصل ← ${sock.user?.id}`);
       try {
@@ -481,9 +487,7 @@ export async function createConnection({
           log.warn(`[${botLabel}] لا استجابة من الخادم بعد الاتصال — إعادة الاتصال...`);
           const err = new Error("zombie socket");
           err.output = { statusCode: DisconnectReason.restartRequired };
-          try {
-            sock.end(err);
-          } catch {}
+          safeCloseSocket(err);
         });
       }, ZOMBIE_CHECK_DELAY_MS);
       zombieTimer.unref?.();
@@ -501,23 +505,17 @@ export async function createConnection({
         log.error(
           `[${botLabel}] تم تسجيل الخروج. احذف "auth.db" من مجلد "${path.basename(sessionDir)}" وأعد التشغيل.`
         );
-        try {
-          closeDb();
-        } catch {}
+        closeDb();
         return;
       }
 
       if (code === DisconnectReason.connectionReplaced) {
         log.error(`[${botLabel}] تم استبدال الجلسة بأخرى. الإيقاف.`);
-        try {
-          closeDb();
-        } catch {}
+        closeDb();
         return;
       }
 
-      try {
-        closeDb();
-      } catch {}
+      closeDb();
 
       if (code === DisconnectReason.badSession) {
         log.error(`[${botLabel}] جلسة تالفة — تنظيف وإعادة الاتصال...`);
