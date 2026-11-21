@@ -73,9 +73,33 @@ function extractPhone(jid = "") {
 
 function matchPlugin(plugins, cmdName) {
   const target = String(cmdName || "").trim().toLowerCase();
-  if (!target) return null;
+  if (!target || !plugins) return null;
 
-  for (const p of plugins) {
+  if (plugins instanceof Map) {
+    if (plugins.has(target)) {
+      const direct = plugins.get(target);
+      if (direct && typeof direct.run === "function") return direct;
+    }
+    for (const [, p] of plugins.entries()) {
+      if (!p || typeof p.run !== "function") continue;
+      const names = Array.isArray(p.name)
+        ? p.name
+        : typeof p.name === "string"
+        ? [p.name]
+        : Array.isArray(p.command)
+        ? p.command
+        : typeof p.command === "string"
+        ? [p.command]
+        : [];
+      if (names.some((n) => String(n || "").trim().toLowerCase() === target)) {
+        return p;
+      }
+    }
+    return null;
+  }
+
+  const list = Array.isArray(plugins) ? plugins : Object.values(plugins);
+  for (const p of list) {
     if (!p || typeof p.run !== "function") continue;
     const names = Array.isArray(p.name)
       ? p.name
