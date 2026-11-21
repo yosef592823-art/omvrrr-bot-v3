@@ -241,4 +241,38 @@ export async function handleMessage(sock, msg, botLabel = "MAIN") {
     };
 
     if (typeof claimOnce === "function" && msg.key?.id) {
-      const claimed = await claimOnce(`${botLabel}:${from}:${msg.key.id}`); if (claimed === false) return; }  log.info(`[${botLabel}] تنفيذ الأمر "${usedPrefix}${cmdName}" من ${senderNum \vert{}\vert{} sender}`);  await plugin.run({ sock: activeSock, from, msg, sender, senderNum, body, text, args, usedPrefix, cmdName, isGroup, isOwner, groupMetadata, db, reply, react, });  try { const xpResult = await handleCommandXp?.(sender, from, cmdName); if (xpResult?.leveledUp) { await announceLevelUp?.(activeSock, from, sender, xpResult); } } catch {} } catch (err) { log.error(`[${botLabel}] خطأ
+      const claimed = await claimOnce(`${botLabel}:${from}:${msg.key.id}`);
+      if (claimed === false) return;
+    }
+
+    log.info(`[${botLabel}] تنفيذ الأمر "${usedPrefix}${cmdName}" من ${senderNum || sender}`);
+
+    await plugin.run({
+      sock: activeSock,
+      from,
+      msg,
+      sender,
+      senderNum,
+      body,
+      text,
+      args,
+      usedPrefix,
+      cmdName,
+      isGroup,
+      isOwner,
+      groupMetadata,
+      db,
+      reply,
+      react,
+    });
+
+    try {
+      const xpResult = await handleCommandXp?.(sender, from, cmdName);
+      if (xpResult?.leveledUp) {
+        await announceLevelUp?.(activeSock, from, sender, xpResult);
+      }
+    } catch {}
+  } catch (err) {
+    log.error(`[${botLabel}] خطأ في handleMessage: ${err?.message || err}`, "messageHandler.js", err?.stack);
+  }
+}
