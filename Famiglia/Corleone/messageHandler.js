@@ -10,5 +10,235 @@ import { extractButtonId } from "./buttons.js";
 
 const GROUP_TTL = 10 * 60 * 1000;
 const groupCache = new Map();
-export async function handleMessage() {}
-export function registerGroupCacheEvents() {}
+
+function unwrapMessage(m) {
+  let msg = m;
+  for (let i = 0; i < 6; i++) {
+    if (!msg) break;
+    if (msg.ephemeralMessage?.message) {
+      msg = msg.ephemeralMessage.message;
+      continue;
+    }
+    if (msg.viewOnceMessage?.message) {
+      msg = msg.viewOnceMessage.message;
+      continue;
+    }
+    if (msg.viewOnceMessageV2?.message) {
+      msg = msg.viewOnceMessageV2.message;
+      continue;
+    }
+    if (msg.viewOnceMessageV2Extension?.message) {
+      msg = msg.viewOnceMessageV2Extension.message;
+      continue;
+    }
+    if (msg.documentWithCaptionMessage?.message) {
+      msg = msg.documentWithCaptionMessage.message;
+      continue;
+    }
+    break;
+  }
+  return msg;
+}
+
+function extractText(m) {
+  const content = unwrapMessage(m?.message);
+  if (!content) return "";
+  if (typeof content.conversation === "string") return content.conversation;
+  if (typeof content.extendedTextMessage?.text === "string") return content.extendedTextMessage.text;
+  if (typeof content.imageMessage?.caption === "string") return content.imageMessage.caption;
+  if (typeof content.videoMessage?.caption === "string") return content.videoMessage.caption;
+  if (typeof content.documentMessage?.caption === "string") return content.documentMessage.caption;
+  if (typeof content.buttonsResponseMessage?.selectedButtonId === "string")
+    return content.buttonsResponseMessage.selectedButtonId;
+  if (typeof content.listResponseMessage?.singleSelectReply?.selectedRowId === "string")
+    return content.listResponseMessage.singleSelectReply.selectedRowId;
+  if (typeof content.templateButtonReplyMessage?.selectedId === "string")
+    return content.templateButtonReplyMessage.selectedId;
+  if (content.interactiveResponseMessage?.nativeFlowResponseMessage?.paramsJson) {
+    try {
+      const parsed = JSON.parse(content.interactiveResponseMessage.nativeFlowResponseMessage.paramsJson);
+      if (parsed?.id) return String(parsed.id);
+    } catch {}
+  }
+  return "";
+}
+
+function normalizeJid(jid = "") {
+  return String(jid || "").replace(/:\d+(?=@)/, "");
+}
+
+function extractPhone(jid = "") {
+  return normalizeJid(jid).split("@")[0].replace(/[^0-9]/g, "");
+}
+
+function matchPlugin(plugins, cmdName) {
+  const target = String(cmdName || "").trim().toLowerCase();
+  if (!target) return null;
+
+  for (const p of plugins) {
+    if (!p || typeof p.run !== "function") continue;
+    const names = Array.isArray(p.name)
+      ? p.name
+      : typeof p.name === "string"
+      ? [p.name]
+      : Array.isArray(p.command)
+      ? p.command
+      : typeof p.command === "string"
+      ? [p.command]
+      : [];
+
+    for (const n of names) {
+      if (String(n || "").trim().toLowerCase() === target) {
+        return p;
+      }
+    }
+  }
+  return null;
+}
+
+export function registerGroupCacheEvents(sock) {
+  if (!sock?.ev || sock.__groupCacheRegistered) return;
+  sock.__groupCacheRegistered = true;
+
+  sock.ev.on("groups.update", (updates) => {
+    for (const u of updates || []) {
+      if (!u?.id) continue;
+      const existing = groupCache.get(u.id);
+      if (existing) {
+        groupCache.set(u.id, { ...existing, ...u, _ts: Date.now() });
+      }
+    }
+  });
+
+  sock.ev.on("group-participants.update", async ({ id }) => {
+    if (!id || typeof sock.groupMetadata !== "function") return;
+    try {
+      const meta = await sock.groupMetadata(id);
+      if (meta) groupCache.set(id, { ...meta, _ts: Date.now() });
+    } catch {}
+  });
+}
+
+async function getGroupMetadataCached(sock, jid) {
+  const cached = groupCache.get(jid);
+  if (cached && Date.now() - (cached._ts || 0) < GROUP_TTL) {
+    return cached;
+  }
+  if (typeof sock.groupMetadata !== "function") return null;
+  try {
+    const meta = await sock.groupMetadata(jid);
+    if (meta) groupCache.set(jid, { ...meta, _ts: Date.now() });
+    return meta;
+  } catch {
+    return cached || null;
+  }
+}
+
+export async function handleMessage(sock, msg, botLabel = "MAIN") {
+  try {
+    if (!msg || !msg.message || !msg.key?.remoteJid) return;
+
+    const from = msg.key.remoteJid;
+    if (from === "status@broadcast") return;
+
+    const isGroup = from.endsWith("@g.us");
+    if (config.groupsOnly && !isGroup) return;
+
+    const rawSender = isGroup
+      ? msg.key.participant || msg.participant || from
+      : msg.key.fromMe
+      ? sock.user?.id || from
+      : from;
+
+    const sender = normalizeJid(rawSender);
+    const senderNum = extractPhone(sender);
+    msg.sender = sender;
+
+    const ownerList = [
+      ...(Array.isArray(config.ownerNumber) ? config.ownerNumber : [config.ownerNumber]),
+      ...(Array.isArray(config.coOwners) ? config.coOwners : []),
+    ]
+      .map((n) => String(n || "").replace(/[^0-9]/g, ""))
+      .filter(Boolean);
+
+    const isOwner = Boolean(senderNum && ownerList.includes(senderNum));
+
+    const buttonId = extractButtonId?.(msg);
+    const body = (buttonId || extractText(msg) || "").trim();
+
+    if (config.readMessages && typeof sock.readMessages === "function" && msg.key?.id) {
+      try {
+        await sock.readMessages([msg.key]);
+      } catch {}
+    }
+
+    try {
+      await runAntifeatures?.(sock, msg, { from, sender, senderNum, isGroup, isOwner, body, botLabel });
+    } catch (e) {
+      log.warn(`[${botLabel}] خطأ في المضادات: ${e?.message || e}`);
+    }
+
+    try {
+      await runAllUsersAntifeatures?.(sock, msg, { from, sender, senderNum, isGroup, isOwner, body, botLabel });
+    } catch {}
+
+    if (!body) return;
+
+    const prefixes = Array.isArray(config.prefix)
+      ? config.prefix
+      : [String(config.prefix || ".")];
+
+    const usedPrefix = prefixes.find((p) => p && body.startsWith(p));
+    if (!usedPrefix) return;
+
+    const withoutPrefix = body.slice(usedPrefix.length).trim();
+    if (!withoutPrefix) return;
+
+    const parts = withoutPrefix.split(/\s+/);
+    const cmdName = parts.shift() || "";
+    const args = parts;
+    const text = args.join(" ").trim();
+
+    const plugins = await getPlugins();
+    const plugin = matchPlugin(plugins, cmdName);
+    if (!plugin) return;
+
+    if (plugin.ownerOnly && !isOwner) {
+      return await sock.sendMessage(
+        from,
+        { text: "❌ هذا الأمر مخصص لمالك البوت فقط." },
+        { quoted: msg }
+      );
+    }
+
+    if (plugin.groupOnly && !isGroup) {
+      return await sock.sendMessage(
+        from,
+        { text: "❌ هذا الأمر يعمل داخل المجموعات فقط." },
+        { quoted: msg }
+      );
+    }
+
+    let groupMetadata = null;
+    if (isGroup) {
+      groupMetadata = await getGroupMetadataCached(sock, from);
+    }
+
+    const activeSock = getLiveSock?.(botLabel) || sock;
+
+    const reply = async (content, quotedMsg = msg) => {
+      const payload = typeof content === "string" ? { text: content } : content;
+      return await activeSock.sendMessage(from, payload, quotedMsg ? { quoted: quotedMsg } : {});
+    };
+
+    const react = async (emoji) => {
+      if (!msg.key?.id || typeof activeSock.sendMessage !== "function") return;
+      try {
+        await activeSock.sendMessage(from, {
+          react: { text: emoji || "", key: msg.key },
+        });
+      } catch {}
+    };
+
+    if (typeof claimOnce === "function" && msg.key?.id) {
+      const claimed = await claimOnce(`${botLabel}:${from}:${msg.key.id}`); if (claimed === false) return; }  log.info(`[${botLabel}] تنفيذ الأمر "${usedPrefix}${cmdName}" من ${senderNum \vert{}\vert{} sender}`);  await plugin.run({ sock: activeSock, from, msg, sender, senderNum, body, text, args, usedPrefix, cmdName, isGroup, isOwner, groupMetadata, db, reply, react, });  try { const xpResult = await handleCommandXp?.(sender, from, cmdName); if (xpResult?.leveledUp) { await announceLevelUp?.(activeSock, from, sender, xpResult); } } catch {} } catch (err) { log.error(`[${botLabel}] خطأ
