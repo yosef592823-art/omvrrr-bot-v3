@@ -7,7 +7,7 @@ const forwardedIds = new Set();
 const MAX_FORWARDED_IDS = 1000;
 
 const localMessageCache = new Map();
-const MAX_LOCAL_CACHE = 500;
+const MAX_LOCAL_CACHE = 600;
 const attachedSocks = new WeakSet();
 
 let cachedBaileys = null;
@@ -101,7 +101,7 @@ function ensureSockCacheListener(sock) {
 }
 
 function findContextInfoDeep(obj, depth = 0) {
-  if (!obj || typeof obj !== "object" || depth > 7) return null;
+  if (!obj || typeof obj !== "object" || depth > 8) return null;
   if (obj.contextInfo && typeof obj.contextInfo === "object") return obj.contextInfo;
   for (const val of Object.values(obj)) {
     if (val && typeof val === "object") {
@@ -291,7 +291,7 @@ async function findFromStores(sock, jids = [], ids = []) {
 }
 
 function scanDeepUrlsAndKeys(obj, depth = 0, acc = { urls: [], directPaths: [], hasMediaKey: false }) {
-  if (!obj || typeof obj !== "object" || depth > 7) return acc;
+  if (!obj || typeof obj !== "object" || depth > 8) return acc;
 
   for (const [k, v] of Object.entries(obj)) {
     if (!v) continue;
@@ -531,7 +531,7 @@ async function tryDownload(sock, from, msg, contextInfo, quoted, key, media) {
     { remoteJid: from, id, fromMe: false, ...(participant ? { participant } : {}) },
     { remoteJid, id, fromMe: false },
     { remoteJid, id, fromMe: true, ...(participant ? { participant } : {}) },
-    ...jidVariants.slice(0, 4).map((j) => ({ remoteJid: j, id, fromMe: false })),
+    ...jidVariants.slice(0, 6).map((j) => ({ remoteJid: j, id, fromMe: false })),
   ];
 
   const helpers = await getBaileysHelpers();
@@ -577,6 +577,16 @@ async function tryDownload(sock, from, msg, contextInfo, quoted, key, media) {
       stub: { key: keyVariants[0], message: unwrappedQuoted },
       key: quotedHit.key,
       media: quotedHit.media,
+    });
+  }
+
+  const fullMsgHit = hasDownloadableMedia(msg, key);
+  if (fullMsgHit) {
+    candidates.push({
+      source: "full-msg",
+      stub: { key: keyVariants[0], message: unwrapQuoted(msg?.message || msg) },
+      key: fullMsgHit.key,
+      media: fullMsgHit.media,
     });
   }
 
