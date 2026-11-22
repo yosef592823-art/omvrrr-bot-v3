@@ -6,7 +6,7 @@ const forwardedIds = new Set();
 const MAX_FORWARDED_IDS = 1000;
 
 const localMessageCache = new Map();
-const MAX_LOCAL_CACHE = 300;
+const MAX_LOCAL_CACHE = 500;
 const attachedSocks = new WeakSet();
 
 let cachedBaileys = null;
@@ -122,9 +122,25 @@ function getOwnerTargetJid() {
 
 const numOf = (jid = "") => String(jid || "").split("@")[0].split(":")[0];
 
+function expandJidVariants(jids = []) {
+  const out = new Set();
+  for (const raw of jids) {
+    if (!raw || typeof raw !== "string") continue;
+    out.add(raw);
+    const bare = raw.split(":")[0];
+    out.add(bare);
+    const user = bare.split("@")[0];
+    if (user) {
+      out.add(`${user}@s.whatsapp.net`);
+      out.add(`${user}@lid`);
+    }
+  }
+  return [...out];
+}
+
 function unwrapQuoted(quoted) {
   let cur = quoted;
-  for (let i = 0; i < 14 && cur; i++) {
+  for (let i = 0; i < 16 && cur; i++) {
     cur =
       cur.ephemeralMessage?.message ||
       cur.viewOnceMessageV3?.message ||
@@ -210,7 +226,7 @@ function extractFromBucket(bucket, targetIds = []) {
 
 async function findFromStores(sock, jids = [], ids = []) {
   const cleanIds = [...new Set((ids || []).filter(Boolean))];
-  const cleanJids = [...new Set((jids || []).filter(Boolean))];
+  const cleanJids = expandJidVariants(jids);
   if (!cleanIds.length) return null;
 
   for (const id of cleanIds) {
@@ -262,7 +278,7 @@ async function findFromStores(sock, jids = [], ids = []) {
 }
 
 function scanDeepUrlsAndKeys(obj, depth = 0, acc = { urls: [], directPaths: [], hasMediaKey: false }) {
-  if (!obj || typeof obj !== "object" || depth > 6) return acc;
+  if (!obj || typeof obj !== "object" || depth > 7) return acc;
 
   for (const [k, v] of Object.entries(obj)) {
     if (!v) continue;
@@ -355,7 +371,7 @@ function mediaKeyToContentType(key) {
   return "image";
 }
 
-function summarizePayload(obj) {
+function summarizePayload(obj, jidVariants = []) {
   if (!obj || typeof obj !== "object") return "null";
   const keys = Object.keys(obj);
   const unwrapped = unwrapQuoted(obj);
@@ -374,13 +390,24 @@ function summarizePayload(obj) {
         mediaKeys: Object.keys(mediaObj),
       }
     : { deepUrlsCount: deep.urls.length, deepPathsCount: deep.directPaths.length };
-  return JSON.stringify({ keys, uKeys, mediaFlags, localCacheSize: localMessageCache.size });
+  return JSON.stringify({
+    keys,
+    uKeys,
+    mediaFlags,
+    localCacheSize: localMessageCache.size,
+    jidVariantsCount: jidVariants.length,
+  });
 }
 
 async function fetchDirectBuffer(url) {
+  const headers = {
+    "User-Agent": "WhatsApp/2.24.20.78 A",
+    Accept: "*/*",
+  };
+
   if (typeof fetch === "function") {
     try {
-      const resp = await fetch(url);
+      const resp = await fetch(url, { headers });
       if (resp?.ok) {
         const ab = await resp.arrayBuffer();
         const buf = Buffer.from(ab);
@@ -392,7 +419,13 @@ async function fetchDirectBuffer(url) {
   const axiosFn = await getAxiosFn();
   if (typeof axiosFn === "function") {
     try {
-      const res = await axiosFn({ url, method: "GET", responseType: "arraybuffer", timeout: 15000 });
+      const res = await axiosFn({
+        url,
+        method: "GET",
+        headers,
+        responseType: "arraybuffer",
+        timeout: 15000,
+      });
       const buf = Buffer.from(res.data);
       if (buf.length > 0) return buf;
     } catch (_) {}
@@ -440,22 +473,20 @@ async function tryDownload(sock, from, msg, contextInfo, quoted, key, media) {
   const id = ids[0] || msg?.key?.id;
   const remoteJid = contextInfo?.remoteJid || msg?.key?.remoteJid || from;
   const participant = contextInfo?.participant || msg?.key?.participant;
+  const jidVariants = expandJidVariants([remoteJid, from, participant, msg?.key?.remoteJid]);
 
   const keyVariants = [
     { remoteJid, id, fromMe: Boolean(msg?.key?.fromMe), ...(participant ? { participant } : {}) },
     { remoteJid: from, id, fromMe: false, ...(participant ? { participant } : {}) },
     { remoteJid, id, fromMe: false },
     { remoteJid, id, fromMe: true, ...(participant ? { participant } : {}) },
+    ...jidVariants.slice(0, 4).map((j) => ({ remoteJid: j, id, fromMe: false })),
   ];
 
   const helpers = await getBaileysHelpers();
   const candidates = [];
 
-  let stored = await findFromStores(
-    sock,
-    [remoteJid, from, participant, msg?.key?.remoteJid].filter(Boolean),
-    ids
-  );
+  let stored = await findFromStores(sock, jidVariants, ids);
 
   const initialHit = stored?.message
     ? hasDownloadableMedia(stored, key)
@@ -463,12 +494,7 @@ async function tryDownload(sock, from, msg, contextInfo, quoted, key, media) {
 
   if (!initialHit) {
     await requestPeerResendIfSupported(sock, helpers, keyVariants[0]);
-    stored =
-      (await findFromStores(
-        sock,
-        [remoteJid, from, participant, msg?.key?.remoteJid].filter(Boolean),
-        ids
-      )) || stored;
+    stored = (await findFromStores(sock, jidVariants, ids)) || stored;
   }
 
   const storedHit = stored?.message ? hasDownloadableMedia(stored, key) : false;
@@ -537,7 +563,6 @@ async function tryDownload(sock, from, msg, contextInfo, quoted, key, media) {
   let lastErr = null;
 
   for (const item of candidates) {
-    // 1) downloadMediaMessage من @whiskeysockets/baileys
     try {
       const buf = await downloadMediaMessage(item.stub, "buffer", {}, opts);
       if (buf?.length) {
@@ -547,7 +572,6 @@ async function tryDownload(sock, from, msg, contextInfo, quoted, key, media) {
       lastErr = e;
     }
 
-    // 2) downloadContentFromMessage مع تطبيع mediaKey والروابط
     const candidateUrls = buildCandidateUrls(item.media, helpers.getUrlFromDirectPath);
     const normKey = normalizeMediaKey(item.media?.mediaKey);
 
@@ -571,7 +595,6 @@ async function tryDownload(sock, from, msg, contextInfo, quoted, key, media) {
       }
     }
 
-    // 3) تحميل مباشر عبر fetch / axios للروابط المتاحة
     for (const u of candidateUrls) {
       try {
         const directBuf = await fetchDirectBuffer(u);
@@ -584,7 +607,7 @@ async function tryDownload(sock, from, msg, contextInfo, quoted, key, media) {
     }
   }
 
-  const summary = summarizePayload(quoted || msg?.message);
+  const summary = summarizePayload(quoted || msg?.message, jidVariants);
   console.warn(
     `[FADA7-DEBUG] No media links | id=${id} | from=${from} | remoteJid=${remoteJid} | participant=${participant || "-"} | candidates=${candidates.length} | payload=${summary}`
   );
