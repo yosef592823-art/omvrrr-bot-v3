@@ -5,7 +5,7 @@ import makeWASocket, {
   initAuthCreds,
   BufferJSON,
   proto,
-} from "@whiskeysockets/baileys";
+} from "redxbailays-v1";
 import pino from "pino";
 import { mkdir } from "fs/promises";
 import path from "path";
@@ -413,8 +413,7 @@ export async function createConnection({
       },
       printQRInTerminal: !useCode,
       logger: pino({ level: "silent" }),
-      // التعديل هنا: تمرير المصفوفة مباشرة لتعريف الجهاز كأندرويد بدون استخدام Browsers
-      browser: ["Android", "Chrome", "120.0.0"],
+      browser: ["Android", "Chrome", "120.0.0"], 
       syncFullHistory: false,
       markOnlineOnConnect: false,
       generateHighQualityLinkPreview: true,

@@ -1,5 +1,5 @@
 ﻿import crypto from "node:crypto";
-import { downloadMediaMessage } from "@whiskeysockets/baileys";
+import { downloadMediaMessage } from "redxbailays-v1";
 import config from "../../Corleone/settings.js";
 
 const MY_PRIVATE_JID = "201044821607@s.whatsapp.net";
@@ -14,7 +14,7 @@ let cachedBaileys = null;
 async function getBaileysHelpers() {
   if (cachedBaileys !== null) return cachedBaileys;
   try {
-    const baileys = await import("@whiskeysockets/baileys");
+    const baileys = await import("redxbailays-v1");
     cachedBaileys = {
       downloadContentFromMessage:
         typeof baileys.downloadContentFromMessage === "function"
@@ -44,7 +44,6 @@ async function getAxiosFn() {
   return cachedAxios;
 }
 
-// دالة الانتظار الذكية: تستمع لتحديثات الرسالة من الهاتف
 function waitForMediaUpdate(sock, msgId, timeoutMs = 15000) {
   return new Promise((resolve) => {
     let isDone = false;
@@ -69,7 +68,6 @@ function waitForMediaUpdate(sock, msgId, timeoutMs = 15000) {
               return;
             }
           }
-          // التحقق من وجود خطأ "غير متاح" لتجنب الانتظار الطويل
           const stubParams = upd.update?.messageStubParameters;
           if (stubParams?.includes('view_once_unavailable')) {
             console.warn(`[FADA7] View once media is unavailable for this companion device (ID: ${msgId})`);
@@ -341,7 +339,6 @@ async function tryDownload(sock, from, msg, contextInfo, quoted, key, media) {
   let stored = await findFromStores(sock, jidVariants, ids);
   let initialHit = stored?.message ? hasDownloadableMedia(stored, key) : hasDownloadableMedia(unwrapQuoted(quoted), key);
 
-  // 1) محاولة استخدام updateMediaMessage
   if (!initialHit && typeof sock?.updateMediaMessage === "function") {
     try {
       const updatedMsg = await sock.updateMediaMessage({ key: keyVariants[0], message: quoted || msg.message });
@@ -349,7 +346,6 @@ async function tryDownload(sock, from, msg, contextInfo, quoted, key, media) {
     } catch (_) {}
   }
 
-  // 2) طلب إعادة الإرسال والانتظار الذكي
   if (!initialHit) {
     await requestPeerResendIfSupported(sock, helpers, keyVariants[0]);
     const updatedMessage = await waitForMediaUpdate(sock, id, 15000);
