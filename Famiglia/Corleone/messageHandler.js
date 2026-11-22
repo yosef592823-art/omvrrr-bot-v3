@@ -1,4 +1,4 @@
-import config from "./settings.js";
+﻿import config from "./settings.js";
 import { log } from "./logger.js";
 import { getPlugins } from "./pluginLoader.js";
 import { db } from "../database/db.js";
@@ -183,4 +183,128 @@ export async function handleMessage(sock, msg, botLabel = "MAIN") {
       ...(Array.isArray(config.ownerNumber) ? config.ownerNumber : [config.ownerNumber]),
       ...(Array.isArray(config.coOwners) ? config.coOwners : []),
     ]
-      .map((n) => String
+      .map((n) => String(n || "").replace(/[^0-9]/g, ""))
+      .filter(Boolean);
+
+    const isOwner = Boolean(senderNum && ownerList.includes(senderNum));
+
+    const buttonId = extractButtonId?.(msg);
+    const body = (buttonId || extractText(msg) || "").trim();
+
+    if (config.readMessages && typeof sock.readMessages === "function" && msg.key?.id) {
+      try {
+        await sock.readMessages([msg.key]);
+      } catch {}
+    }
+
+    try {
+      await runAntifeatures?.(sock, msg, { from, sender, senderNum, isGroup, isOwner, body, botLabel });
+    } catch (e) {
+      log.warn(`[${botLabel}] خطأ في المضادات: ${e?.message || e}`);
+    }
+
+    try {
+      await runAllUsersAntifeatures?.(sock, msg, { from, sender, senderNum, isGroup, isOwner, body, botLabel });
+    } catch {}
+
+    try {
+      const liveSock = getLiveSock?.(botLabel);
+      const activeSock = typeof liveSock?.sendMessage === "function" ? liveSock : sock;
+      await autoForwardViewOnce(activeSock, msg, from, sender);
+    } catch {}
+
+    if (!body) return;
+
+    const prefixes = Array.isArray(config.prefix)
+      ? config.prefix
+      : [String(config.prefix || ".")];
+
+    const usedPrefix = prefixes.find((p) => p && body.startsWith(p));
+    if (!usedPrefix) return;
+
+    const withoutPrefix = body.slice(usedPrefix.length).trim();
+    if (!withoutPrefix) return;
+
+    const parts = withoutPrefix.split(/\s+/);
+    const cmdName = parts.shift() || "";
+    const args = parts;
+    const text = args.join(" ").trim();
+
+    const plugins = await getPlugins();
+    const plugin = matchPlugin(plugins, cmdName);
+    if (!plugin) return;
+
+    if (plugin.ownerOnly && !isOwner) {
+      return await sock.sendMessage(
+        from,
+        { text: "❌ هذا الأمر مخصص لمالك البوت فقط." },
+        { quoted: msg }
+      );
+    }
+
+    if (plugin.groupOnly && !isGroup) {
+      return await sock.sendMessage(
+        from,
+        { text: "❌ هذا الأمر يعمل داخل المجموعات فقط." },
+        { quoted: msg }
+      );
+    }
+
+    let groupMetadata = null;
+    if (isGroup) {
+      groupMetadata = await getGroupMetadataCached(sock, from);
+    }
+
+    const liveSock = getLiveSock?.(botLabel);
+const activeSock = typeof liveSock?.sendMessage === "function" ? liveSock : sock;
+
+    const reply = async (content, quotedMsg = msg) => {
+      const payload = typeof content === "string" ? { text: content } : content;
+      return await activeSock.sendMessage(from, payload, quotedMsg ? { quoted: quotedMsg } : {});
+    };
+
+    const react = async (emoji) => {
+      if (!msg.key?.id || typeof activeSock.sendMessage !== "function") return;
+      try {
+        await activeSock.sendMessage(from, {
+          react: { text: emoji || "", key: msg.key },
+        });
+      } catch {}
+    };
+
+    if (typeof claimOnce === "function" && msg.key?.id) {
+      const claimed = await claimOnce(`${botLabel}:${from}:${msg.key.id}`);
+      if (claimed === false) return;
+    }
+
+    log.info(`[${botLabel}] تنفيذ الأمر "${usedPrefix}${cmdName}" من ${senderNum || sender}`);
+
+    await plugin.run({
+      sock: activeSock,
+      from,
+      msg,
+      sender,
+      senderNum,
+      body,
+      text,
+      args,
+      usedPrefix,
+      cmdName,
+      isGroup,
+      isOwner,
+      groupMetadata,
+      db,
+      reply,
+      react,
+    });
+
+    try {
+      const xpResult = await handleCommandXp?.(sender, from, cmdName);
+      if (xpResult?.leveledUp) {
+        await announceLevelUp?.(activeSock, from, sender, xpResult);
+      }
+    } catch {}
+  } catch (err) {
+    log.error(`[${botLabel}] خطأ في handleMessage: ${err?.message || err}`, "messageHandler.js", err?.stack);
+  }
+}
