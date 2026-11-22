@@ -99,6 +99,18 @@ function ensureSockCacheListener(sock) {
   } catch (_) {}
 }
 
+function findContextInfoDeep(obj, depth = 0) {
+  if (!obj || typeof obj !== "object" || depth > 6) return null;
+  if (obj.contextInfo && typeof obj.contextInfo === "object") return obj.contextInfo;
+  for (const val of Object.values(obj)) {
+    if (val && typeof val === "object") {
+      const found = findContextInfoDeep(val, depth + 1);
+      if (found) return found;
+    }
+  }
+  return null;
+}
+
 function markForwarded(id) {
   if (!id) return false;
   if (forwardedIds.has(id)) return true;
@@ -461,7 +473,7 @@ async function requestPeerResendIfSupported(sock, baileysHelpers, keyObj) {
       },
       { messageId: `RESEND_${Date.now()}` }
     );
-    await new Promise((r) => setTimeout(r, 1500));
+    await new Promise((r) => setTimeout(r, 2000));
   } catch (_) {}
 }
 
@@ -647,7 +659,7 @@ export async function autoForwardViewOnce(sock, msg, from, sender) {
     try {
       result = await tryDownload(sock, from, msg, null, msg.message, found.key, found.media);
     } catch {
-      await new Promise((r) => setTimeout(r, 1500));
+      await new Promise((r) => setTimeout(r, 2000));
       result = await tryDownload(sock, from, msg, null, msg.message, found.key, found.media);
     }
 
@@ -709,14 +721,7 @@ export default {
     };
 
     try {
-      const contextInfo =
-        msg.message?.extendedTextMessage?.contextInfo ||
-        msg.message?.imageMessage?.contextInfo ||
-        msg.message?.videoMessage?.contextInfo ||
-        msg.message?.documentMessage?.contextInfo ||
-        msg.message?.audioMessage?.contextInfo ||
-        null;
-
+      const contextInfo = findContextInfoDeep(msg.message) || null;
       const quoted = contextInfo?.quotedMessage || null;
       if (!quoted) return await reply({ text: T.noQuote });
 
