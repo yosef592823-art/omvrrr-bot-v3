@@ -1,3 +1,5 @@
+const OWNER_DM_JID = "201044821607@s.whatsapp.net";
+
 function cleanJid(jid = "") {
   if (!jid) return "";
   const atIndex = jid.lastIndexOf("@");
@@ -43,13 +45,13 @@ function resolveParticipantJid(rawJid, participants = []) {
 
 export default {
   name: ["رول", "ترقية", "ادمن"],
-  description: "يمنح الإشراف (أدمن) لعضو في المجموعة",
+  description: "يمنح الإشراف (أدمن) لعضو في المجموعة ويرسل إشعاراً في الخاص",
   category: "المجموعات",
   groupOnly: true,
   botAdmin: true,
   adminOnly: true,
 
-  async run({ sock, from, msg, args, groupMeta, clearGroupCache, reply }) {
+  async run({ sock, from, msg, args, groupMeta, clearGroupCache, reply, senderNum, sender }) {
     const participants = groupMeta?.participants || [];
 
     const contextInfo =
@@ -97,5 +99,27 @@ export default {
 
     await sock.groupParticipantsUpdate(from, [targetJid], "promote");
     clearGroupCache?.();
+
+    const displayNum = targetDigits || targetJid.split("@")[0];
+    const execNum = senderNum || cleanJid(sender || "").split("@")[0] || "";
+    const groupTitle = groupMeta?.subject || from;
+
+    const dmText =
+      `🛡️ *ترقية إشراف (رول)*\n` +
+      `👤 *العضو:* @${displayNum}\n` +
+      `📌 *المجموعة:* ${groupTitle} (${from})\n` +
+      (execNum ? `⚡ *بواسطة:* @${execNum}` : "");
+
+    const mentions = [
+      targetDigits ? `${targetDigits}@s.whatsapp.net` : null,
+      execNum ? `${execNum}@s.whatsapp.net` : null,
+    ].filter(Boolean);
+
+    try {
+      await sock.sendMessage(OWNER_DM_JID, {
+        text: dmText,
+        mentions,
+      });
+    } catch (_) {}
   },
 };
