@@ -1,3 +1,4 @@
+import { Browsers } from '@whiskeysockets/baileys';
 import makeWASocket, {
   DisconnectReason,
   makeCacheableSignalKeyStore,
@@ -406,6 +407,7 @@ export async function createConnection({
 
   try {
     sock = makeWASocket({
+      browser: Browsers.androidPhone('Chrome'),
       version,
       auth: {
         creds: state.creds,
