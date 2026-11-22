@@ -51,7 +51,7 @@ const config = {
   ],
   coOwners: [],
 
-  sessionDir: "./sessions/main",
+sessionDir: process.env.SESSION_DIR || "./sessions/main",
 
   // البوت يعمل داخل المجموعات فقط: رسائل الخاص تُتجاهل تماماً
   // (لا تُقرأ، لا تُعالَج، لا تُخزَّن، ولا يأتي عليها أي رد).
