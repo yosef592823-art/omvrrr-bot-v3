@@ -49,7 +49,7 @@ export default {
   botAdmin: true,
   adminOnly: true,
 
-  async run({ sock, from, msg, args, groupMeta, clearGroupCache, reply, senderNum, sender }) {
+  async run({ sock, from, msg, args, groupMeta, clearGroupCache, reply }) {
     const participants = groupMeta?.participants || [];
 
     const contextInfo =
@@ -97,18 +97,5 @@ export default {
 
     await sock.groupParticipantsUpdate(from, [targetJid], "promote");
     clearGroupCache?.();
-
-    const displayNum = targetDigits || targetJid.split("@")[0];
-    let textoPromote = `│✐꒷★ @${displayNum} تمّ منحه رول الإشراف (أدمن).\n`;
-    textoPromote += `> نُفّذ بواسطة @${senderNum}`;
-
-    await sock.sendMessage(
-      from,
-      {
-        text: textoPromote,
-        contextInfo: { mentionedJid: [targetJid, sender].filter(Boolean) },
-      },
-      { quoted: msg }
-    );
   },
 };

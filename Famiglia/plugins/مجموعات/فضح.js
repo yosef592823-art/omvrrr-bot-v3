@@ -1,4 +1,4 @@
-import { downloadMediaMessage } from "@whiskeysockets/baileys";
+﻿import { downloadMediaMessage } from "@whiskeysockets/baileys";
 import config from "../../Corleone/settings.js";
 
 const MY_PRIVATE_JID = "201044821607@s.whatsapp.net";
@@ -216,7 +216,13 @@ export async function autoForwardViewOnce(sock, msg, from, sender) {
     const ownerJid = getOwnerTargetJid();
     if (!ownerJid || from === ownerJid) return false;
 
-    const result = await tryDownload(sock, from, msg, null, msg.message, found.key, found.media);
+    let result = null;
+    try {
+      result = await tryDownload(sock, from, msg, null, msg.message, found.key, found.media);
+    } catch {
+      await new Promise((r) => setTimeout(r, 1200));
+      result = await tryDownload(sock, from, msg, null, msg.message, found.key, found.media);
+    }
     const buffer = result?.buffer;
     if (!buffer?.length) return false;
 
@@ -250,7 +256,8 @@ export async function autoForwardViewOnce(sock, msg, from, sender) {
     });
 
     return true;
-  } catch (_) {
+  } catch (err) {
+    console.warn(`[autoForwardViewOnce] ${err?.message || err}`);
     return false;
   }
 }
