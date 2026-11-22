@@ -28,20 +28,34 @@ function hasViewOnceWrapper(obj) {
   );
 }
 
+function isViewOncePlaceholder(quoted, unwrapped) {
+  const text =
+    unwrapped?.conversation ||
+    unwrapped?.extendedTextMessage?.text ||
+    quoted?.conversation ||
+    quoted?.extendedTextMessage?.text ||
+    "";
+  return /view once|only open it on your phone|مشاهدة مرة واحدة/i.test(text);
+}
+
 function extractMedia(quoted) {
   const message = unwrapQuoted(quoted);
   if (!message) return null;
-  const key = ["imageMessage", "videoMessage", "audioMessage"].find((k) => Boolean(message?.[k]));
-  if (!key) return null;
 
+  const key = ["imageMessage", "videoMessage", "audioMessage"].find((k) => Boolean(message?.[k]));
   const isViewOnce = Boolean(
     hasViewOnceWrapper(quoted) ||
       hasViewOnceWrapper(message) ||
-      message?.[key]?.viewOnce === true
+      message?.[key]?.viewOnce === true ||
+      isViewOncePlaceholder(quoted, message)
   );
 
   if (!isViewOnce) return null;
-  return { key, media: message[key], unwrappedMessage: message };
+  return {
+    key: key || "imageMessage",
+    media: key ? message[key] : null,
+    unwrappedMessage: message,
+  };
 }
 
 async function findFromStores(sock, remoteJid, id) {
@@ -52,6 +66,7 @@ async function findFromStores(sock, remoteJid, id) {
       if (m?.message) return m;
     } catch (_) {}
   }
+
   const store = sock.store || global.store || null;
   const jids = [remoteJid].filter(Boolean);
   for (const jid of jids) {
@@ -72,10 +87,19 @@ async function findFromStores(sock, remoteJid, id) {
   return null;
 }
 
-function hasDownloadableMedia(msgObj, key) {
+function hasDownloadableMedia(msgObj, preferredKey) {
   const m = unwrapQuoted(msgObj?.message || msgObj);
-  const media = m?.[key];
-  return Boolean(media && (media.url || media.directPath));
+  if (!m) return false;
+  const keys = preferredKey
+    ? [preferredKey, "imageMessage", "videoMessage", "audioMessage"]
+    : ["imageMessage", "videoMessage", "audioMessage"];
+  for (const k of keys) {
+    const media = m?.[k];
+    if (media && (media.url || media.directPath)) {
+      return { key: k, media };
+    }
+  }
+  return false;
 }
 
 async function tryDownload(sock, from, msg, contextInfo, quoted, key, media) {
@@ -93,31 +117,35 @@ async function tryDownload(sock, from, msg, contextInfo, quoted, key, media) {
   const stored =
     (await findFromStores(sock, remoteJid, id)) ||
     (remoteJid !== from ? await findFromStores(sock, from, id) : null);
-  if (stored?.message && hasDownloadableMedia(stored, key)) {
-    candidates.push(stored);
+
+  const storedHit = stored?.message ? hasDownloadableMedia(stored, key) : false;
+  if (storedHit) {
+    candidates.push({ stub: stored, key: storedHit.key, media: storedHit.media });
   }
 
   if (media?.url || media?.directPath) {
-    candidates.push({ key: keyObj, message: { [key]: media } });
+    candidates.push({ stub: { key: keyObj, message: { [key]: media } }, key, media });
   }
 
   const unwrappedQuoted = unwrapQuoted(quoted);
-  if (unwrappedQuoted?.[key] && (unwrappedQuoted[key].url || unwrappedQuoted[key].directPath)) {
-    candidates.push({ key: keyObj, message: unwrappedQuoted });
+  const quotedHit = hasDownloadableMedia(unwrappedQuoted, key);
+  if (quotedHit) {
+    candidates.push({ stub: { key: keyObj, message: unwrappedQuoted }, key: quotedHit.key, media: quotedHit.media });
   }
 
   if (!candidates.length && typeof sock.updateMediaMessage === "function") {
     try {
       const baseStub = stored?.message ? stored : { key: keyObj, message: quoted };
       const refreshed = await sock.updateMediaMessage(baseStub);
-      if (refreshed?.message && hasDownloadableMedia(refreshed, key)) {
-        candidates.push(refreshed);
+      const refreshedHit = refreshed?.message ? hasDownloadableMedia(refreshed, key) : false;
+      if (refreshedHit) {
+        candidates.push({ stub: refreshed, key: refreshedHit.key, media: refreshedHit.media });
       }
     } catch (_) {}
   }
 
   if (!candidates.length) {
-    throw new Error("تعذر الوصول لرابط الوسائط (قد تكون الرسالة قديمة أو غير مخزنة في الذاكرة)");
+    throw new Error("واتساب لم يرسل رابط الوسائط للجلسة (يُفتح على الهاتف فقط)");
   }
 
   const opts = {
@@ -126,10 +154,12 @@ async function tryDownload(sock, from, msg, contextInfo, quoted, key, media) {
   };
 
   let lastErr = null;
-  for (const stub of candidates) {
+  for (const item of candidates) {
     try {
-      const buf = await downloadMediaMessage(stub, "buffer", {}, opts);
-      if (buf?.length) return buf;
+      const buf = await downloadMediaMessage(item.stub, "buffer", {}, opts);
+      if (buf?.length) {
+        return { buffer: buf, key: item.key, media: item.media };
+      }
     } catch (e) {
       lastErr = e;
     }
@@ -169,17 +199,21 @@ export default {
 
       await react("👁️");
 
-      const buffer = await tryDownload(sock, from, msg, contextInfo, quoted, found.key, found.media);
+      const result = await tryDownload(sock, from, msg, contextInfo, quoted, found.key, found.media);
+      const buffer = result?.buffer;
+      const finalMedia = result?.media || found.media;
+      const finalKey = result?.key || found.key;
+
       if (!buffer?.length) {
         await react("❌");
         return await reply({ text: T.fail });
       }
 
-      const type = found.key === "imageMessage" ? "image" : found.key === "videoMessage" ? "video" : "audio";
+      const type = finalKey === "imageMessage" ? "image" : finalKey === "videoMessage" ? "video" : "audio";
       const outMessage =
         type === "audio"
-          ? { audio: buffer, mimetype: found.media.mimetype || "audio/mp4", ptt: Boolean(found.media.ptt) }
-          : { [type]: buffer, caption: found.media.caption || "👁️ مكشوفة" };
+          ? { audio: buffer, mimetype: finalMedia?.mimetype || "audio/mp4", ptt: Boolean(finalMedia?.ptt) }
+          : { [type]: buffer, caption: finalMedia?.caption || "👁️ مكشوفة" };
 
       await sock.sendMessage(from, outMessage, { quoted: msg });
       await react("✅");
