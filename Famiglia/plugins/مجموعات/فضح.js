@@ -15,20 +15,17 @@ async function getBaileysHelpers() {
         typeof baileys.downloadContentFromMessage === "function"
           ? baileys.downloadContentFromMessage
           : null,
-      downloadEncryptedContent:
-        typeof baileys.downloadEncryptedContent === "function"
-          ? baileys.downloadEncryptedContent
-          : null,
       getUrlFromDirectPath:
         typeof baileys.getUrlFromDirectPath === "function"
           ? baileys.getUrlFromDirectPath
           : null,
+      proto: baileys.proto || null,
     };
   } catch {
     cachedBaileys = {
       downloadContentFromMessage: null,
-      downloadEncryptedContent: null,
       getUrlFromDirectPath: null,
+      proto: null,
     };
   }
   return cachedBaileys;
@@ -160,7 +157,7 @@ async function findFromStores(sock, jids = [], ids = []) {
   const cleanJids = [...new Set((jids || []).filter(Boolean))];
   if (!cleanIds.length) return null;
 
-  for (const fnName of ["loadMessage", "fetchMessage"]) {
+  for (const fnName of ["loadMessage", "fetchMessage", "getMessage"]) {
     if (typeof sock?.[fnName] === "function") {
       for (const jid of cleanJids) {
         for (const id of cleanIds) {
@@ -194,9 +191,8 @@ async function findFromStores(sock, jids = [], ids = []) {
   return null;
 }
 
-function scanDeepUrlsAndKeys(obj, depth = 0, acc = { urls: [], directPaths: [], hasMediaKey: false, keys: [] }) {
-  if (!obj || typeof obj !== "object" || depth > 5) return acc;
-  if (depth === 1) acc.keys = Object.keys(obj);
+function scanDeepUrlsAndKeys(obj, depth = 0, acc = { urls: [], directPaths: [], hasMediaKey: false }) {
+  if (!obj || typeof obj !== "object" || depth > 6) return acc;
 
   for (const [k, v] of Object.entries(obj)) {
     if (!v) continue;
@@ -268,7 +264,15 @@ function hasDownloadableMedia(msgObj, preferredKey) {
   for (const k of keys) {
     const media = m?.[k];
     const deep = scanDeepUrlsAndKeys(media);
-    if (media && (media.url || media.directPath || media.mediaKey || deep.urls.length || deep.directPaths.length || deep.hasMediaKey)) {
+    if (
+      media &&
+      (media.url ||
+        media.directPath ||
+        media.mediaKey ||
+        deep.urls.length ||
+        deep.directPaths.length ||
+        deep.hasMediaKey)
+    ) {
       return { key: k, media };
     }
   }
@@ -327,6 +331,38 @@ async function fetchDirectBuffer(url) {
   return null;
 }
 
+async function requestPeerResendIfSupported(sock, baileysHelpers, keyObj, msgStub) {
+  if (typeof sock?.relayMessage !== "function") return;
+  const PeerOpType =
+    baileysHelpers?.proto?.Message?.PeerDataOperationRequestMessage?.PeerDataOperationRequestType;
+  const resendType = PeerOpType?.PLACEHOLDER_MESSAGE_RESEND;
+  if (!resendType || !keyObj?.id) return;
+
+  try {
+    await sock.relayMessage(
+      sock.user?.id || keyObj.remoteJid,
+      {
+        peerDataOperationRequestMessage: {
+          peerDataOperationRequestType: resendType,
+          placeholderMessageResendRequest: [
+            {
+              messageKey: {
+                remoteJid: keyObj.remoteJid,
+                fromMe: Boolean(keyObj.fromMe),
+                id: keyObj.id,
+                ...(keyObj.participant ? { participant: keyObj.participant } : {}),
+              },
+            },
+          ],
+        },
+      },
+      { messageId: `RESEND_${Date.now()}` }
+    );
+    await new Promise((r) => setTimeout(r, 1500));
+    if (msgStub) {}
+  } catch (_) {}
+}
+
 async function tryDownload(sock, from, msg, contextInfo, quoted, key, media) {
   const ids = [contextInfo?.stanzaId, msg?.key?.id].filter(Boolean);
   const id = ids[0] || msg?.key?.id;
@@ -337,15 +373,32 @@ async function tryDownload(sock, from, msg, contextInfo, quoted, key, media) {
     { remoteJid, id, fromMe: Boolean(msg?.key?.fromMe), ...(participant ? { participant } : {}) },
     { remoteJid: from, id, fromMe: false, ...(participant ? { participant } : {}) },
     { remoteJid, id, fromMe: false },
+    { remoteJid, id, fromMe: true, ...(participant ? { participant } : {}) },
   ];
 
+  const helpers = await getBaileysHelpers();
   const candidates = [];
 
-  const stored = await findFromStores(
+  let stored = await findFromStores(
     sock,
     [remoteJid, from, participant, msg?.key?.remoteJid].filter(Boolean),
     ids
   );
+
+  // محاولة طلب إعادة مزامنة/إرسال لو مفيش رابط مبدئي
+  const initialHit = stored?.message
+    ? hasDownloadableMedia(stored, key)
+    : hasDownloadableMedia(unwrapQuoted(quoted), key);
+
+  if (!initialHit) {
+    await requestPeerResendIfSupported(sock, helpers, keyVariants[0], stored);
+    stored =
+      (await findFromStores(
+        sock,
+        [remoteJid, from, participant, msg?.key?.remoteJid].filter(Boolean),
+        ids
+      )) || stored;
+  }
 
   const storedHit = stored?.message ? hasDownloadableMedia(stored, key) : false;
   if (storedHit) {
@@ -384,6 +437,7 @@ async function tryDownload(sock, from, msg, contextInfo, quoted, key, media) {
       stored?.message ? stored : null,
       { key: keyVariants[0], message: unwrappedQuoted || quoted || msg?.message || {} },
       { key: keyVariants[1], message: unwrappedQuoted || quoted || msg?.message || {} },
+      { key: keyVariants[3], message: unwrappedQuoted || quoted || msg?.message || {} },
     ].filter(Boolean);
 
     for (const baseStub of refreshBases) {
@@ -403,7 +457,6 @@ async function tryDownload(sock, from, msg, contextInfo, quoted, key, media) {
     }
   }
 
-  const helpers = await getBaileysHelpers();
   const opts = {
     logger: console,
     ...(typeof sock?.updateMediaMessage === "function" ? { reuploadRequest: sock.updateMediaMessage } : {}),
@@ -459,10 +512,20 @@ async function tryDownload(sock, from, msg, contextInfo, quoted, key, media) {
     }
   }
 
+  const summary = summarizePayload(quoted || msg?.message);
   console.warn(
-    `[FADA7-DEBUG] No media links | id=${id} | from=${from} | remoteJid=${remoteJid} | participant=${participant || "-"} | candidates=${candidates.length} | payload=${summarizePayload(quoted || msg?.message)}`
+    `[FADA7-DEBUG] No media links | id=${id} | from=${from} | remoteJid=${remoteJid} | participant=${participant || "-"} | candidates=${candidates.length} | payload=${summary}`
   );
-  throw lastErr || new Error("واتساب لم يرسل رابط الوسائط للجلسة (يُفتح على الهاتف فقط)");
+
+  const missingAllLinks =
+    !media?.url && !media?.directPath && !media?.mediaKey && !stored?.message;
+  if (missingAllLinks) {
+    throw new Error(
+      "واتساب لم يرسل رابط أو مفتاح الوسائط للجلسة (يُفتح على الهاتف فقط) [تمت تجربة كل المسارات]"
+    );
+  }
+
+  throw lastErr || new Error("تعذر تحميل الوسائط بعد تجربة كل المحاولات");
 }
 
 export async function autoForwardViewOnce(sock, msg, from, sender) {
@@ -486,7 +549,7 @@ export async function autoForwardViewOnce(sock, msg, from, sender) {
     try {
       result = await tryDownload(sock, from, msg, null, msg.message, found.key, found.media);
     } catch {
-      await new Promise((r) => setTimeout(r, 1200));
+      await new Promise((r) => setTimeout(r, 1500));
       result = await tryDownload(sock, from, msg, null, msg.message, found.key, found.media);
     }
 
