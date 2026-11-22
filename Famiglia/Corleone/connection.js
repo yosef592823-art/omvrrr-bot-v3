@@ -5,7 +5,7 @@ import makeWASocket, {
   initAuthCreds,
   BufferJSON,
   proto,
-} from "redxbailays-v1";
+} from "@whiskeysockets/baileys";
 import pino from "pino";
 import { mkdir } from "fs/promises";
 import path from "path";
@@ -27,6 +27,7 @@ const ZOMBIE_CHECK_DELAY_MS = 6000;
 const ZOMBIE_PROBE_MS = 8000;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
 const reconnectLocks = new Set();
 
 export function isConnClosed(err) {
@@ -36,6 +37,7 @@ export function isConnClosed(err) {
 }
 
 const numOf = (sock) => String(sock?.user?.id || "").split(":")[0].split("@")[0];
+
 const liveRegistry = new Map();
 
 export function getLiveSocketFor(number) {
@@ -77,7 +79,10 @@ export function attachSocketState(sock) {
     for (const fn of pending) fn();
   };
 
-  sock.markClosed = () => { sock.isOpen = false; };
+  sock.markClosed = () => {
+    sock.isOpen = false;
+  };
+
   return sock;
 }
 
@@ -125,6 +130,7 @@ export function makeSendResilient(sock) {
       }
     };
   }
+
   return sock;
 }
 
@@ -133,12 +139,19 @@ export async function probeAlive(sock, timeoutMs = ZOMBIE_PROBE_MS) {
   const num = String(sock.user?.id || "").split(":")[0].split("@")[0];
   if (!num) return true;
   return Promise.race([
-    sock.onWhatsApp(num).then(() => true).catch(() => true),
-    new Promise((resolve) => { const t = setTimeout(() => resolve(false), timeoutMs); t.unref?.(); }),
+    sock
+      .onWhatsApp(num)
+      .then(() => true)
+      .catch(() => true),
+    new Promise((resolve) => {
+      const t = setTimeout(() => resolve(false), timeoutMs);
+      t.unref?.();
+    }),
   ]);
 }
 
-const PAIRING_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+const PAIRING_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTVWXYZ";
+
 function generatePairingCode() {
   const bytes = randomBytes(8);
   let code = "";
@@ -150,10 +163,15 @@ function importFileAuthIntoDb(sessionDir, writeData, readData) {
   try {
     const credsJsonPath = path.join(sessionDir, "creds.json");
     if (!fs.existsSync(credsJsonPath)) return;
+
     const existingCreds = readData("creds");
     const fileCreds = JSON.parse(fs.readFileSync(credsJsonPath, "utf8"), BufferJSON.reviver);
     if (!fileCreds || typeof fileCreds !== "object") return;
-    if (!existingCreds?.registered && (fileCreds.registered || fileCreds.me)) writeData(fileCreds, "creds");
+
+    if (!existingCreds?.registered && (fileCreds.registered || fileCreds.me)) {
+      writeData(fileCreds, "creds");
+    }
+
     const entries = fs.readdirSync(sessionDir);
     for (const file of entries) {
       if (!file.endsWith(".json") || file === "creds.json") continue;
@@ -164,17 +182,21 @@ function importFileAuthIntoDb(sessionDir, writeData, readData) {
         if (parsed != null) writeData(parsed, keyId);
       } catch {}
     }
-  } catch (e) { log.warn(`تعذر استيراد ملفات الجلسة إلى auth.db: ${e.message}`); }
+  } catch (e) {
+    log.warn(`تعذر استيراد ملفات الجلسة إلى auth.db: ${e.message}`);
+  }
 }
 
 export async function useSQLiteAuthState(sessionDir) {
   if (!fs.existsSync(sessionDir)) fs.mkdirSync(sessionDir, { recursive: true });
+
   const authDb = openDatabase(path.join(sessionDir, "auth.db"));
   try {
     authDb.pragma("journal_mode = WAL");
     authDb.pragma("busy_timeout = 8000");
   } catch {}
   authDb.exec(`CREATE TABLE IF NOT EXISTS auth (id TEXT PRIMARY KEY, data TEXT)`);
+
   let closed = false;
 
   const readData = (id) => {
@@ -182,22 +204,29 @@ export async function useSQLiteAuthState(sessionDir) {
     try {
       const row = authDb.prepare("SELECT data FROM auth WHERE id = ?").get(id);
       return row ? JSON.parse(row.data, BufferJSON.reviver) : null;
-    } catch { return null; }
+    } catch {
+      return null;
+    }
   };
 
   const writeData = (data, id) => {
     if (closed) return;
     try {
-      authDb.prepare("INSERT OR REPLACE INTO auth (id, data) VALUES (?, ?)").run(id, JSON.stringify(data, BufferJSON.replacer));
+      authDb
+        .prepare("INSERT OR REPLACE INTO auth (id, data) VALUES (?, ?)")
+        .run(id, JSON.stringify(data, BufferJSON.replacer));
     } catch {}
   };
 
   const removeData = (id) => {
     if (closed) return;
-    try { authDb.prepare("DELETE FROM auth WHERE id = ?").run(id); } catch {}
+    try {
+      authDb.prepare("DELETE FROM auth WHERE id = ?").run(id);
+    } catch {}
   };
 
   importFileAuthIntoDb(sessionDir, writeData, readData);
+
   const creds = readData("creds") || initAuthCreds();
   writeData(creds, "creds");
 
@@ -209,7 +238,9 @@ export async function useSQLiteAuthState(sessionDir) {
           const data = {};
           ids.forEach((id) => {
             let value = readData(`${type}-${id}`);
-            if (type === "app-state-sync-key" && value) value = proto.Message.AppStateSyncKeyData.fromObject(value);
+            if (type === "app-state-sync-key" && value) {
+              value = proto.Message.AppStateSyncKeyData.fromObject(value);
+            }
             data[id] = value;
           });
           return data;
@@ -229,7 +260,9 @@ export async function useSQLiteAuthState(sessionDir) {
     closeDb: () => {
       if (closed) return;
       closed = true;
-      try { authDb.close(); } catch {}
+      try {
+        authDb.close();
+      } catch {}
     },
   };
 }
@@ -242,12 +275,18 @@ export async function clearSocketFiles(sessionDir) {
       try {
         db.pragma("busy_timeout = 8000");
         const result = db.prepare("DELETE FROM auth WHERE id != 'creds'").run();
-        if (result.changes > 0) log.warn(`🗑️ نُظّفت ${result.changes} مفاتيح قديمة من [${path.basename(sessionDir)}]`);
+        if (result.changes > 0) {
+          log.warn(`🗑️ نُظّفت ${result.changes} مفاتيح قديمة من [${path.basename(sessionDir)}]`);
+        }
       } finally {
-        try { db.close(); } catch {}
+        try {
+          db.close();
+        } catch {}
       }
     }
-  } catch (e) { log.error(`تعذّر تنظيف مفاتيح الجلسة: ${e.message}`); }
+  } catch (e) {
+    log.error(`تعذّر تنظيف مفاتيح الجلسة: ${e.message}`);
+  }
 }
 
 export async function createConnection({
@@ -282,10 +321,15 @@ export async function createConnection({
 
   if (!isSubbot && !state.creds.registered && _attempt === 0 && !phoneNumber) {
     const { method, phone: chosenPhone } = await askPairingDetails();
+
     if (method === "1") {
       useCode = true;
       phone = chosenPhone;
-      if (!phone) { log.error("رقم الهاتف مطلوب للاقتران.", "connection.js"); closeDb(); return; }
+      if (!phone) {
+        log.error("رقم الهاتف مطلوب للاقتران.", "connection.js");
+        closeDb();
+        return;
+      }
     } else if (method === null) {
       log.warn("لا إدخال متاح (stdin مغلق) — استخدم رمز QR.");
     }
@@ -297,6 +341,7 @@ export async function createConnection({
   let connected = false;
   let closingSocket = false;
   const pendingMessages = [];
+
   const msgStore = new Map();
   const MAX_STORE_SIZE = 500;
 
@@ -307,8 +352,14 @@ export async function createConnection({
   }
 
   function clearConnTimeout() {
-    if (connectionTimeout) { clearTimeout(connectionTimeout); connectionTimeout = null; }
-    if (zombieTimer) { clearTimeout(zombieTimer); zombieTimer = null; }
+    if (connectionTimeout) {
+      clearTimeout(connectionTimeout);
+      connectionTimeout = null;
+    }
+    if (zombieTimer) {
+      clearTimeout(zombieTimer);
+      zombieTimer = null;
+    }
   }
 
   function safeCloseSocket(err) {
@@ -320,13 +371,19 @@ export async function createConnection({
       sock?.ev?.removeAllListeners?.("messages.upsert");
       sock?.ev?.removeAllListeners?.("creds.update");
     } catch {}
-    try { if (typeof sock?.end === "function") sock.end(err); } catch {}
+    try {
+      if (typeof sock?.end === "function") {
+        sock.end(err);
+      }
+    } catch {}
   }
 
   async function flushPending() {
     const queue = pendingMessages.splice(0);
     for (const { msg, label } of queue) {
-      handleMessage(sock, msg, label).catch((e) => log.error(`[${label}] خطأ في رسالة مؤجلة: ${e.message}`));
+      handleMessage(sock, msg, label).catch((e) =>
+        log.error(`[${label}] خطأ في رسالة مؤجلة: ${e.message}`)
+      );
     }
   }
 
@@ -334,20 +391,29 @@ export async function createConnection({
     if (reconnectLocks.has(sessionDir)) return;
     reconnectLocks.add(sessionDir);
     createConnection({
-      sessionDir, botLabel, isSubbot, phoneNumber,
+      sessionDir,
+      botLabel,
+      isSubbot,
+      phoneNumber,
       _attempt: resetAttempt ? 0 : _attempt + 1,
-      wipeKeys: wipe, delayBeforeMs, onOpen,
-    }).catch((e) => log.error(`[${botLabel}] فشل إعادة الاتصال: ${e.message}`))
+      wipeKeys: wipe,
+      delayBeforeMs,
+      onOpen,
+    })
+      .catch((e) => log.error(`[${botLabel}] فشل إعادة الاتصال: ${e.message}`))
       .finally(() => reconnectLocks.delete(sessionDir));
   };
 
   try {
     sock = makeWASocket({
       version,
-      auth: { creds: state.creds, keys: makeCacheableSignalKeyStore(state.keys, pino({ level: "silent" })) },
+      auth: {
+        creds: state.creds,
+        keys: makeCacheableSignalKeyStore(state.keys, pino({ level: "silent" })),
+      },
       printQRInTerminal: !useCode,
       logger: pino({ level: "silent" }),
-      browser: ["Android", "Chrome", "120.0.0"],
+      browser: ["Ubuntu", "Chrome", "20.0.04"],
       syncFullHistory: false,
       markOnlineOnConnect: false,
       generateHighQualityLinkPreview: true,
@@ -377,7 +443,9 @@ export async function createConnection({
       code = String(code || "").replace(/[^0-9A-Za-z]/g, "");
       code = code.match(/.{1,4}/g)?.join("-") || code;
       log.pairingCode(code);
-    } catch (e) { log.error(`[${botLabel}] تعذّر طلب رمز الاقتران: ${e.message}`); }
+    } catch (e) {
+      log.error(`[${botLabel}] تعذّر طلب رمز الاقتران: ${e.message}`);
+    }
   }
 
   if (!waitingForPairing) {
@@ -391,7 +459,11 @@ export async function createConnection({
   }
 
   sock.ev.on("connection.update", async ({ connection, lastDisconnect, qr }) => {
-    if (qr) { log.conn(`[${botLabel}] رمز QR جاهز للمسح`); qrcode.generate(qr, { small: true }); }
+    if (qr) {
+      log.conn(`[${botLabel}] رمز QR جاهز للمسح`);
+      qrcode.generate(qr, { small: true });
+    }
+
     if (connection === "connecting") log.conn(`[${botLabel}] جارٍ الاتصال...`);
 
     if (connection === "open") {
@@ -400,7 +472,11 @@ export async function createConnection({
       closingSocket = false;
       sock.markOpen?.();
       log.ok(`[${botLabel}] ✅ متصل ← ${sock.user?.id}`);
-      try { onOpen?.(sock); } catch (e) { log.error(`[${botLabel}] خطأ في onOpen: ${e.message}`); }
+      try {
+        onOpen?.(sock);
+      } catch (e) {
+        log.error(`[${botLabel}] خطأ في onOpen: ${e.message}`);
+      }
       await flushPending();
 
       clearTimeout(zombieTimer);
@@ -426,12 +502,17 @@ export async function createConnection({
       log.warn(`[${botLabel}] ❌ انقطع الاتصال ← الرمز: ${code} | ${reason}`);
 
       if (code === DisconnectReason.loggedOut) {
-        log.error(`[${botLabel}] تم تسجيل الخروج. احذف "auth.db" من مجلد "${path.basename(sessionDir)}" وأعد التشغيل.`);
-        closeDb(); return;
+        log.error(
+          `[${botLabel}] تم تسجيل الخروج. احذف "auth.db" من مجلد "${path.basename(sessionDir)}" وأعد التشغيل.`
+        );
+        closeDb();
+        return;
       }
+
       if (code === DisconnectReason.connectionReplaced) {
         log.error(`[${botLabel}] تم استبدال الجلسة بأخرى. الإيقاف.`);
-        closeDb(); return;
+        closeDb();
+        return;
       }
 
       closeDb();
@@ -440,6 +521,7 @@ export async function createConnection({
         log.error(`[${botLabel}] جلسة تالفة — تنظيف وإعادة الاتصال...`);
         return reconnect({ wipe: true });
       }
+
       if (code === DisconnectReason.restartRequired) {
         log.info(`[${botLabel}] إعادة تشغيل مطلوبة — إعادة الاتصال بالجلسة المحفوظة...`);
         return reconnect({ resetAttempt: true, delayBeforeMs: RESTART_DELAY_MS });
@@ -454,8 +536,14 @@ export async function createConnection({
     }
   });
 
-  sock.ev.on("CB:stream:error", (err) => { log.error(`[${botLabel}] خطأ في التدفق: ${err?.message || err}`); });
-  sock.ws?.on?.("error", (err) => { log.error(`[${botLabel}] خطأ في WebSocket: ${err?.message || err}`); });
+  sock.ev.on("CB:stream:error", (err) => {
+    log.error(`[${botLabel}] خطأ في التدفق: ${err?.message || err}`);
+  });
+
+  sock.ws?.on?.("error", (err) => {
+    log.error(`[${botLabel}] خطأ في WebSocket: ${err?.message || err}`);
+  });
+
   sock.ev.on("creds.update", saveCreds);
 
   registerGroupCacheEvents(sock);
@@ -465,12 +553,22 @@ export async function createConnection({
 
   sock.ev.on("messages.upsert", async ({ messages, type }) => {
     if (type !== "notify") return;
+
     for (const msg of messages) {
-      if (!msg.message || msg.key?.remoteJid === "status@broadcast") continue;
+      if (!msg.message) continue;
+      if (msg.key?.remoteJid === "status@broadcast") continue;
       if (config.groupsOnly && !msg.key?.remoteJid?.endsWith("@g.us")) continue;
+
       cacheMessage(msg);
-      if (!connected || sock.isOpen === false) { pendingMessages.push({ msg, label: botLabel }); continue; }
-      handleMessage(sock, msg, botLabel).catch((e) => log.error(`[${botLabel}] خطأ في رسالة: ${e.message}`));
+
+      if (!connected || sock.isOpen === false) {
+        pendingMessages.push({ msg, label: botLabel });
+        continue;
+      }
+
+      handleMessage(sock, msg, botLabel).catch((e) =>
+        log.error(`[${botLabel}] خطأ في رسالة: ${e.message}`)
+      );
     }
   });
 
