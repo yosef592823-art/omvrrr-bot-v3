@@ -5,7 +5,7 @@ import makeWASocket, {
   initAuthCreds,
   BufferJSON,
   proto,
-} from "redxbailays-v1";
+} from "@whiskeysockets/baileys";
 import pino from "pino";
 import { mkdir } from "fs/promises";
 import path from "path";
@@ -150,7 +150,7 @@ export async function probeAlive(sock, timeoutMs = ZOMBIE_PROBE_MS) {
   ]);
 }
 
-const PAIRING_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTVWXYZ";
+const PAIRING_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZ";
 
 function generatePairingCode() {
   const bytes = randomBytes(8);
