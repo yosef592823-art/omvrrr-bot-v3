@@ -21,9 +21,8 @@ export default {
 
     let phone = resolved.endsWith("@lid") ? "" : resolved.split("@")[0].replace(/\D/g, "");
 
-    // خيار احتياطي يدوي: إن تعذّر الكشف التلقائي (اسم مستخدم بلا جهة اتصال)،
-    // يمكن للمستخدم تمرير رقمه مباشرة: .code 5215512345678
-    if (!phone && args?.[0]) {
+    // ✅ التعديل هنا: إذا كتبت رقمك مع الأمر، البوت هياخد الرقم ده بدل رقمك الأساسي
+    if (args?.[0]) {
       const manual = args[0].replace(/\D/g, "");
       if (manual.length >= 8) phone = manual;
     }
@@ -31,8 +30,8 @@ export default {
     if (!phone || phone.length < 8) {
       return await reply({
         text:
-          ( `⚠️ لم أستطع اكتشاف رقمك تلقائياً (يحدث إذا كان لديك *اسم مستخدم* في واتساب ولست في جهات اتصالي).\n\n`) +
-          ( `اكتب رقمك مع رمز الدولة هكذا: *.كود 5215512345678*`)
+          ( `⚠️ لم أستطع اكتشاف رقمك تلقائياً.\n\n`) +
+          ( `اكتب رقمك مع رمز الدولة هكذا: *.كود 201279043894*`)
       });
     }
 
@@ -40,7 +39,7 @@ export default {
 
     if (activeBots.has(id) && activeBots.get(id).status === "online") {
       return await reply({
-        text: ( `⚠️ رقمك مرتبط بالفعل كبوت فرعي.\nاستخدم *.حذف-بوت* لفصله.`)
+        text: ( `⚠️ هذا الرقم (${phone}) مرتبط بالفعل كبوت فرعي.\nاستخدم *.حذف-بوت* لفصله.`)
       });
     }
 
@@ -49,7 +48,7 @@ export default {
       const restante = Math.ceil((60000 - diff) / 1000);
       if (diff < 60000) {
         return await reply({
-          text: ( `🌾 طلبت كوداً مؤخراً.\nانتظر *${restante} ثانية* قبل طلب آخر.`)
+          text: ( `🌾 طلبت كوداً مؤخراً لهذا الرقم.\nانتظر *${restante} ثانية* قبل طلب آخر.`)
         });
       }
     }
@@ -59,19 +58,19 @@ export default {
     await reply({
       text:
         ( `⚔️ *ربط البوت الفرعي*\n\n`) +
-        `📋 *Instrucciones:*\n` +
+        `📋 *التعليمات:*\n` +
         ( ` ✦ افتح واتساب على هاتفك\n`) +
-        ` ✦ Ve a *Dispositivos vinculados*\n` +
-        ` ✦ Toca *Vincular dispositivo*\n` +
+        ` ✦ اذهب إلى *الأجهزة المرتبطة*\n` +
+        ` ✦ اضغط *ربط جهاز*\n` +
         ( ` ✦ اضغط *الربط برقم الهاتف*\n`) +
         ( ` ✦ أدخل الكود الذي سيصلك الآن\n`) +
         ( ` ✦ لديك *60 ثانية* قبل انتهاء صلاحيته\n\n`) +
-        `⏳ _Generando código..._`
+        `⏳ _جاري توليد الكود..._`
     });
 
     try {
       const code = await requestSubbotCode(id, phone, sock, from);
-      await sock.sendMessage(from, { text: `${code}` }, { quoted: msg });
+      await sock.sendMessage(from, { text: `🔑 كود الاقتران للرقم ${phone}:\n\n*${code}*` }, { quoted: msg });
       await react("✅");
     } catch (e) {
       cooldowns.delete(phone);
