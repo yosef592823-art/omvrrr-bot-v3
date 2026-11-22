@@ -53,8 +53,10 @@ async function findFromStores(sock, remoteJid, id) {
     } catch (_) {}
   }
   const store = sock.store || global.store || null;
-  if (store?.messages?.[remoteJid]) {
-    const bucket = store.messages[remoteJid];
+  const jids = [remoteJid].filter(Boolean);
+  for (const jid of jids) {
+    const bucket = store?.messages?.[jid];
+    if (!bucket) continue;
     if (typeof bucket?.get === "function") {
       const m = bucket.get(id);
       if (m?.message) return m;
@@ -70,6 +72,12 @@ async function findFromStores(sock, remoteJid, id) {
   return null;
 }
 
+function hasDownloadableMedia(msgObj, key) {
+  const m = unwrapQuoted(msgObj?.message || msgObj);
+  const media = m?.[key];
+  return Boolean(media && (media.url || media.directPath));
+}
+
 async function tryDownload(sock, from, msg, contextInfo, quoted, key, media) {
   const id = contextInfo?.stanzaId || msg.key?.id;
   const remoteJid = contextInfo?.remoteJid || from;
@@ -79,16 +87,43 @@ async function tryDownload(sock, from, msg, contextInfo, quoted, key, media) {
     fromMe: false,
     ...(contextInfo?.participant ? { participant: contextInfo.participant } : {}),
   };
+
+  const candidates = [];
+
+  const stored =
+    (await findFromStores(sock, remoteJid, id)) ||
+    (remoteJid !== from ? await findFromStores(sock, from, id) : null);
+  if (stored?.message && hasDownloadableMedia(stored, key)) {
+    candidates.push(stored);
+  }
+
+  if (media?.url || media?.directPath) {
+    candidates.push({ key: keyObj, message: { [key]: media } });
+  }
+
+  const unwrappedQuoted = unwrapQuoted(quoted);
+  if (unwrappedQuoted?.[key] && (unwrappedQuoted[key].url || unwrappedQuoted[key].directPath)) {
+    candidates.push({ key: keyObj, message: unwrappedQuoted });
+  }
+
+  if (!candidates.length && typeof sock.updateMediaMessage === "function") {
+    try {
+      const baseStub = stored?.message ? stored : { key: keyObj, message: quoted };
+      const refreshed = await sock.updateMediaMessage(baseStub);
+      if (refreshed?.message && hasDownloadableMedia(refreshed, key)) {
+        candidates.push(refreshed);
+      }
+    } catch (_) {}
+  }
+
+  if (!candidates.length) {
+    throw new Error("تعذر الوصول لرابط الوسائط (قد تكون الرسالة قديمة أو غير مخزنة في الذاكرة)");
+  }
+
   const opts = {
     logger: console,
     ...(typeof sock.updateMediaMessage === "function" ? { reuploadRequest: sock.updateMediaMessage } : {}),
   };
-
-  const candidates = [];
-  const stored = (await findFromStores(sock, remoteJid, id)) || (await findFromStores(sock, from, id));
-  if (stored?.message) candidates.push(stored);
-  candidates.push({ key: keyObj, message: { [key]: media } });
-  candidates.push({ key: keyObj, message: quoted });
 
   let lastErr = null;
   for (const stub of candidates) {
@@ -150,7 +185,7 @@ export default {
       await react("✅");
     } catch (error) {
       await react("❌");
-      await reply({ text: T.error(error.message) });
+      await reply({ text: T.error(error?.message || error) });
     }
   },
 };
