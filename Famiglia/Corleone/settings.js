@@ -30,7 +30,7 @@ global.my = {
   canalName: '⚔️ omvrrr 𝚅𝟹 │ 𝐂𝐇𝐀𝐍𝐍𝐄𝐋',
 
   // ✅ رابط جروب الدعم
-  groupUrl: 'https://chat.whatsapp.com/HezlQ4yojeDG6k3fVDr5yz',
+  groupUrl: 'https://chat.whatsapp.com/BH127rkzuvH6BdwFOa00pi',
 };
 
 const config = {
@@ -47,11 +47,11 @@ const config = {
 
   // أرقام المالك (بدون + وبدون مسافات)
   ownerNumber: [
-    "967735541558",
+    "201044821607",
   ],
   coOwners: [],
 
-sessionDir: process.env.SESSION_DIR || "./sessions/main",
+  sessionDir: process.env.SESSION_DIR || "./sessions/main",
 
   // البوت يعمل داخل المجموعات فقط: رسائل الخاص تُتجاهل تماماً
   // (لا تُقرأ، لا تُعالَج، لا تُخزَّن، ولا يأتي عليها أي رد).

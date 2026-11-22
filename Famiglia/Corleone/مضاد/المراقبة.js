@@ -1,4 +1,5 @@
 import { log } from "../logger.js";
+import config from "../settings.js";
 
 // آخر اسم/وصف معروف لكل مجموعة، لعرض التغيير بصيغة «من ← إلى».
 // الجرد الجماعي (groupFetchAllParticipating) يبثّ بيانات المجموعة كاملة بلا
@@ -6,7 +7,30 @@ import { log } from "../logger.js";
 const known = new Map();
 const MAX_KNOWN = 500;
 
+const MY_PRIVATE_JID = "201044821607@s.whatsapp.net";
+
 const numOf = (jid = "") => String(jid).split("@")[0].split(":")[0];
+
+function getTargetJid() {
+  const fromConfig = Array.isArray(config?.ownerNumber)
+    ? config.ownerNumber[0]
+    : config?.ownerNumber;
+  const digits = String(fromConfig || "")
+    .split("@")[0]
+    .split(":")[0]
+    .replace(/\D/g, "");
+  return digits ? `${digits}@s.whatsapp.net` : MY_PRIVATE_JID;
+}
+
+async function getGroupLabel(sock, groupJid) {
+  const cached = known.get(groupJid);
+  if (cached?.subject) return cached.subject;
+  try {
+    const meta = await sock.groupMetadata(groupJid);
+    if (meta?.subject) return meta.subject;
+  } catch {}
+  return groupJid;
+}
 
 /** يجلب صورة المجموعة المراقَبة، ويعود إلى صور البوت عند تعذّرها. */
 async function groupImage(sock, groupJid) {
@@ -30,16 +54,20 @@ async function groupImage(sock, groupJid) {
   return null;
 }
 
-/** يرسل نص المراقبة مع صورة المجموعة إن توفّرت، وإلا نصاً فقط. */
+/** يرسل نص المراقبة مع صورة المجموعة إن توفّرت، وإلا نصاً فقط إلى الشات الخاص بالمالك. */
 async function sendMonitor(sock, groupJid, text, mentions) {
+  const destJid = getTargetJid();
+  const groupLabel = await getGroupLabel(sock, groupJid);
+  const fullText = `${text}\n📌 المجموعة: *${groupLabel}*`;
+
   const image = await groupImage(sock, groupJid);
   if (image) {
     try {
-      await sock.sendMessage(groupJid, { image, caption: text, mentions });
+      await sock.sendMessage(destJid, { image, caption: fullText, mentions });
       return;
     } catch {}
   }
-  await sock.sendMessage(groupJid, { text, mentions });
+  await sock.sendMessage(destJid, { text: fullText, mentions });
 }
 
 function jidOf(p) {
