@@ -48,6 +48,92 @@ async function getAxiosFn() {
   return cachedAxios;
 }
 
+function unwrapQuoted(quoted) {
+  let cur = quoted;
+  for (let i = 0; i < 16 && cur; i++) {
+    cur =
+      cur.ephemeralMessage?.message ||
+      cur.viewOnceMessageV3?.message ||
+      cur.viewOnceMessageV2?.message ||
+      cur.viewOnceMessage?.message ||
+      cur.viewOnceMessageV2Extension?.message ||
+      cur.documentWithCaptionMessage?.message ||
+      cur.editedMessage?.message ||
+      cur.associatedChildMessage?.message ||
+      cur;
+  }
+  return cur;
+}
+
+// إضافة دالة انتظار ذكية لاستقبال تحديث الرسالة من الهاتف
+function waitForMediaUpdate(sock, msgId, timeoutMs = 15000) {
+  return new Promise((resolve) => {
+    if (!sock?.ev || !msgId) return resolve(null);
+
+    let settled = false;
+    let checkInterval = null;
+    let timer = null;
+
+    const cleanup = () => {
+      try {
+        sock.ev?.off?.("messages.update", listener);
+      } catch (_) {}
+      if (checkInterval) {
+        clearInterval(checkInterval);
+        checkInterval = null;
+      }
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+    };
+
+    const finish = (val) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(val);
+    };
+
+    const hasMediaPayload = (rawMsg) => {
+      const m = unwrapQuoted(rawMsg);
+      const media = m?.imageMessage || m?.videoMessage || m?.audioMessage;
+      return Boolean(media && (media.url || media.directPath || media.mediaKey));
+    };
+
+    const listener = (updates) => {
+      if (settled) return;
+      const list = Array.isArray(updates) ? updates : [];
+      for (const upd of list) {
+        if (upd?.key?.id === msgId && upd?.update?.message) {
+          if (hasMediaPayload(upd.update.message)) {
+            finish(upd.update.message);
+            return;
+          }
+        }
+      }
+    };
+
+    try {
+      sock.ev.on("messages.update", listener);
+    } catch (_) {
+      return resolve(null);
+    }
+
+    checkInterval = setInterval(() => {
+      if (settled) return;
+      const cached = localMessageCache.get(msgId);
+      if (cached?.message && hasMediaPayload(cached.message)) {
+        finish(cached.message);
+      }
+    }, 500);
+
+    timer = setTimeout(() => {
+      finish(null);
+    }, timeoutMs);
+  });
+}
+
 function cacheMessageRecord(m) {
   const id = m?.key?.id || m?.id;
   if (!id || !m) return;
@@ -149,23 +235,6 @@ function expandJidVariants(jids = []) {
     }
   }
   return [...out];
-}
-
-function unwrapQuoted(quoted) {
-  let cur = quoted;
-  for (let i = 0; i < 16 && cur; i++) {
-    cur =
-      cur.ephemeralMessage?.message ||
-      cur.viewOnceMessageV3?.message ||
-      cur.viewOnceMessageV2?.message ||
-      cur.viewOnceMessage?.message ||
-      cur.viewOnceMessageV2Extension?.message ||
-      cur.documentWithCaptionMessage?.message ||
-      cur.editedMessage?.message ||
-      cur.associatedChildMessage?.message ||
-      cur;
-  }
-  return cur;
 }
 
 function hasViewOnceWrapper(obj) {
@@ -512,7 +581,6 @@ async function requestPeerResendIfSupported(sock, baileysHelpers, keyObj) {
       },
       { messageId: `RESEND_${Date.now()}` }
     );
-    await new Promise((r) => setTimeout(r, 2000));
   } catch (_) {}
 }
 
@@ -539,19 +607,43 @@ async function tryDownload(sock, from, msg, contextInfo, quoted, key, media) {
 
   let stored = await findFromStores(sock, jidVariants, ids);
 
-  const initialHit = stored?.message
+  let initialHit = stored?.message
     ? hasDownloadableMedia(stored, key)
     : hasDownloadableMedia(unwrapQuoted(quoted), key);
 
-  if (!initialHit) {
-    await requestPeerResendIfSupported(sock, helpers, keyVariants[0]);
-    stored = (await findFromStores(sock, jidVariants, ids)) || stored;
+  // الخطة أ: إذا لم نجد بيانات، نحاول استخدام updateMediaMessage أولاً
+  if (!initialHit && typeof sock?.updateMediaMessage === "function") {
+    try {
+      const updatedMsg = await sock.updateMediaMessage({ key: keyVariants[0], message: quoted || msg.message });
+      if (updatedMsg?.message) {
+        cacheMessageRecord(updatedMsg);
+        stored = updatedMsg;
+        initialHit = hasDownloadableMedia(stored, key);
+      }
+    } catch (_) {}
   }
 
-  const storedHit = stored?.message ? hasDownloadableMedia(stored, key) : false;
+  // الخطة ب: إذا لم تنجح updateMediaMessage، نرسل طلب إعادة إرسال وننتظر التحديث
+  if (!initialHit) {
+    await requestPeerResendIfSupported(sock, helpers, keyVariants[0]);
+
+    // الانتظار الذكي: ننتظر حتى يرسل الهاتف البيانات
+    const updatedMessage = await waitForMediaUpdate(sock, id, 15000);
+    if (updatedMessage) {
+      stored = { key: keyVariants[0], message: updatedMessage };
+      cacheMessageRecord(stored);
+      initialHit = hasDownloadableMedia(stored, key);
+    } else {
+      // محاولة أخيرة: البحث في المتجر مرة أخرى بعد الانتظار
+      stored = (await findFromStores(sock, jidVariants, ids)) || stored;
+      initialHit = stored?.message ? hasDownloadableMedia(stored, key) : false;
+    }
+  }
+
+  const storedHit = initialHit;
   if (storedHit) {
     candidates.push({
-      source: "store",
+      source: "store-or-updated",
       stub: stored,
       key: storedHit.key,
       media: storedHit.media,
@@ -590,32 +682,6 @@ async function tryDownload(sock, from, msg, contextInfo, quoted, key, media) {
     });
   }
 
-  if (typeof sock?.updateMediaMessage === "function") {
-    const refreshBases = [
-      stored?.message ? stored : null,
-      { key: keyVariants[0], message: unwrappedQuoted || quoted || msg?.message || {} },
-      { key: keyVariants[1], message: unwrappedQuoted || quoted || msg?.message || {} },
-      { key: keyVariants[3], message: unwrappedQuoted || quoted || msg?.message || {} },
-    ].filter(Boolean);
-
-    for (const baseStub of refreshBases) {
-      try {
-        const refreshed = await sock.updateMediaMessage(baseStub);
-        if (refreshed) cacheMessageRecord(refreshed);
-        const refreshedHit = refreshed?.message ? hasDownloadableMedia(refreshed, key) : false;
-        if (refreshedHit) {
-          candidates.unshift({
-            source: "updateMediaMessage",
-            stub: refreshed,
-            key: refreshedHit.key,
-            media: refreshedHit.media,
-          });
-          break;
-        }
-      } catch (_) {}
-    }
-  }
-
   const opts = {
     logger: console,
     ...(typeof sock?.updateMediaMessage === "function" ? { reuploadRequest: sock.updateMediaMessage } : {}),
@@ -637,7 +703,7 @@ async function tryDownload(sock, from, msg, contextInfo, quoted, key, media) {
     const candidateUrls = buildCandidateUrls(item.media, helpers.getUrlFromDirectPath);
     const normKey = normalizeMediaKey(item.media?.mediaKey);
 
-    // 2) downloadContentFromMessage من @whiskeysockets/baileys
+    // 2) downloadContentFromMessage
     if (typeof helpers.downloadContentFromMessage === "function" && normKey && candidateUrls.length) {
       for (const u of candidateUrls) {
         try {
@@ -658,7 +724,7 @@ async function tryDownload(sock, from, msg, contextInfo, quoted, key, media) {
       }
     }
 
-    // 3) فك التشفير اليدوي عبر HKDF + AES-256-CBC + MAC
+    // 3) فك التشفير اليدوي
     if (normKey && candidateUrls.length) {
       for (const u of candidateUrls) {
         try {
@@ -675,7 +741,7 @@ async function tryDownload(sock, from, msg, contextInfo, quoted, key, media) {
       }
     }
 
-    // 4) تحميل مباشر عبر fetch / axios
+    // 4) تحميل مباشر
     for (const u of candidateUrls) {
       try {
         const directBuf = await fetchDirectBuffer(u);
@@ -785,7 +851,7 @@ export default {
     const T = {
       noQuote: "❌ ردّ على رسالة (صورة/فيديو/صوت) لمشاهدة مرة واحدة",
       notViewOnce: "❌ هذه الرسالة ليست من نوع المشاهدة مرة واحدة",
-      fail: "❌ فشل استخراج الوسائط",
+      fail: "❌ فشل استخراج الوسائط (قد يكون المرسل قام بمسحها أو حظر البوت)",
       error: (e) => `❌ خطأ: ${e}`,
     };
 
@@ -797,7 +863,7 @@ export default {
       const found = extractMedia(quoted);
       if (!found) return await reply({ text: T.notViewOnce });
 
-      await react("👁️");
+      await react("⏳");
 
       const result = await tryDownload(sock, from, msg, contextInfo, quoted, found.key, found.media);
       const buffer = result?.buffer;
