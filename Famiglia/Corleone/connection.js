@@ -5,7 +5,7 @@ import makeWASocket, {
   initAuthCreds,
   BufferJSON,
   proto,
-} from "@outlaw1/baileys";
+} from "@whiskeysockets/baileys";
 import pino from "pino";
 import { mkdir } from "fs/promises";
 import path from "path";
@@ -413,7 +413,8 @@ export async function createConnection({
       },
       printQRInTerminal: !useCode,
       logger: pino({ level: "silent" }),
-      browser: ["Android", "Chrome", "120.0.0"], 
+      // السطر السحري اللي بيخلي واتساب يبعت رسايل المشاهدة مرة واحدة
+      browser: ["Android", "Chrome", "120.0.0"],
       syncFullHistory: false,
       markOnlineOnConnect: false,
       generateHighQualityLinkPreview: true,
