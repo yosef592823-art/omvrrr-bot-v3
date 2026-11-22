@@ -1,4 +1,5 @@
-﻿import { downloadMediaMessage } from "@whiskeysockets/baileys";
+﻿import crypto from "node:crypto";
+import { downloadMediaMessage } from "@whiskeysockets/baileys";
 import config from "../../Corleone/settings.js";
 
 const MY_PRIVATE_JID = "201044821607@s.whatsapp.net";
@@ -100,7 +101,7 @@ function ensureSockCacheListener(sock) {
 }
 
 function findContextInfoDeep(obj, depth = 0) {
-  if (!obj || typeof obj !== "object" || depth > 6) return null;
+  if (!obj || typeof obj !== "object" || depth > 7) return null;
   if (obj.contextInfo && typeof obj.contextInfo === "object") return obj.contextInfo;
   for (const val of Object.values(obj)) {
     if (val && typeof val === "object") {
@@ -339,7 +340,8 @@ function buildCandidateUrls(media, getUrlFromDirectPath) {
 
 function normalizeMediaKey(mediaKey) {
   if (!mediaKey) return null;
-  if (Buffer.isBuffer(mediaKey) || mediaKey instanceof Uint8Array) return mediaKey;
+  if (Buffer.isBuffer(mediaKey)) return mediaKey;
+  if (mediaKey instanceof Uint8Array) return Buffer.from(mediaKey);
   if (typeof mediaKey === "string") {
     try {
       const buf = Buffer.from(mediaKey, "base64");
@@ -350,7 +352,7 @@ function normalizeMediaKey(mediaKey) {
     const vals = Object.values(mediaKey).filter((n) => typeof n === "number");
     if (vals.length > 0) return Buffer.from(vals);
   }
-  return mediaKey;
+  return null;
 }
 
 function hasDownloadableMedia(msgObj, preferredKey) {
@@ -381,6 +383,43 @@ function mediaKeyToContentType(key) {
   if (key === "videoMessage") return "video";
   if (key === "audioMessage") return "audio";
   return "image";
+}
+
+function hkdfInfoForKey(key) {
+  if (key === "videoMessage") return Buffer.from("WhatsApp Video Keys");
+  if (key === "audioMessage") return Buffer.from("WhatsApp Audio Keys");
+  return Buffer.from("WhatsApp Image Keys");
+}
+
+function decryptWhatsAppMediaBuffer(encBuffer, rawMediaKey, msgKey) {
+  const mediaKey = normalizeMediaKey(rawMediaKey);
+  if (!mediaKey || mediaKey.length < 32 || !Buffer.isBuffer(encBuffer) || encBuffer.length <= 10) {
+    return null;
+  }
+
+  const info = hkdfInfoForKey(msgKey);
+  const expanded = crypto.hkdfSync("sha256", mediaKey, Buffer.alloc(0), info, 112);
+  const expandedBuf = Buffer.from(expanded);
+
+  const iv = expandedBuf.subarray(0, 16);
+  const cipherKey = expandedBuf.subarray(16, 48);
+  const macKey = expandedBuf.subarray(48, 80);
+
+  const fileData = encBuffer.subarray(0, encBuffer.length - 10);
+  const mac = encBuffer.subarray(encBuffer.length - 10);
+
+  const computedMac = crypto
+    .createHmac("sha256", macKey)
+    .update(Buffer.concat([iv, fileData]))
+    .digest()
+    .subarray(0, 10);
+
+  if (!crypto.timingSafeEqual(mac, computedMac)) {
+    return null;
+  }
+
+  const decipher = crypto.createDecipheriv("aes-256-cbc", cipherKey, iv);
+  return Buffer.concat([decipher.update(fileData), decipher.final()]);
 }
 
 function summarizePayload(obj, jidVariants = []) {
@@ -575,6 +614,7 @@ async function tryDownload(sock, from, msg, contextInfo, quoted, key, media) {
   let lastErr = null;
 
   for (const item of candidates) {
+    // 1) downloadMediaMessage من @whiskeysockets/baileys
     try {
       const buf = await downloadMediaMessage(item.stub, "buffer", {}, opts);
       if (buf?.length) {
@@ -587,6 +627,7 @@ async function tryDownload(sock, from, msg, contextInfo, quoted, key, media) {
     const candidateUrls = buildCandidateUrls(item.media, helpers.getUrlFromDirectPath);
     const normKey = normalizeMediaKey(item.media?.mediaKey);
 
+    // 2) downloadContentFromMessage من @whiskeysockets/baileys
     if (typeof helpers.downloadContentFromMessage === "function" && normKey && candidateUrls.length) {
       for (const u of candidateUrls) {
         try {
@@ -607,6 +648,24 @@ async function tryDownload(sock, from, msg, contextInfo, quoted, key, media) {
       }
     }
 
+    // 3) فك التشفير اليدوي عبر HKDF + AES-256-CBC + MAC
+    if (normKey && candidateUrls.length) {
+      for (const u of candidateUrls) {
+        try {
+          const encBuf = await fetchDirectBuffer(u);
+          if (encBuf?.length) {
+            const decBuf = decryptWhatsAppMediaBuffer(encBuf, normKey, item.key);
+            if (decBuf?.length) {
+              return { buffer: decBuf, key: item.key, media: item.media };
+            }
+          }
+        } catch (e) {
+          lastErr = e;
+        }
+      }
+    }
+
+    // 4) تحميل مباشر عبر fetch / axios
     for (const u of candidateUrls) {
       try {
         const directBuf = await fetchDirectBuffer(u);
