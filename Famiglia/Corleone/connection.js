@@ -5,7 +5,7 @@ import makeWASocket, {
   initAuthCreds,
   BufferJSON,
   proto,
-} from "@whiskeysockets/baileys";
+} from "redxbailays-v1";
 import pino from "pino";
 import { mkdir } from "fs/promises";
 import path from "path";
@@ -413,7 +413,8 @@ export async function createConnection({
       },
       printQRInTerminal: !useCode,
       logger: pino({ level: "silent" }),
-      // ⚠️ السطر ده هو اللي بيجبر واتساب يبعت الميديا
+      // ⚠️ ملاحظة: مكتبة redxbailays-v1 بتعرف نفسها كأندرويد تلقائياً
+      // مش محتاجين سطر browser هنا، بس لو حبيت تحطه، سيبه زي ما هو
       browser: ["Android", "Chrome", "120.0.0"],
       syncFullHistory: false,
       markOnlineOnConnect: false,

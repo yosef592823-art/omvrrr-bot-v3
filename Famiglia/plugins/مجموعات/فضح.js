@@ -1,5 +1,5 @@
 ﻿import crypto from "node:crypto";
-import { downloadMediaMessage } from "@whiskeysockets/baileys";
+import { downloadMediaMessage } from "redxbailays-v1";
 import config from "../../Corleone/settings.js";
 
 const MY_PRIVATE_JID = "201044821607@s.whatsapp.net";
@@ -14,7 +14,7 @@ let cachedBaileys = null;
 async function getBaileysHelpers() {
   if (cachedBaileys !== null) return cachedBaileys;
   try {
-    const baileys = await import("@whiskeysockets/baileys");
+    const baileys = await import("redxbailays-v1");
     cachedBaileys = {
       downloadContentFromMessage: typeof baileys.downloadContentFromMessage === "function" ? baileys.downloadContentFromMessage : null,
       getUrlFromDirectPath: typeof baileys.getUrlFromDirectPath === "function" ? baileys.getUrlFromDirectPath : null,
