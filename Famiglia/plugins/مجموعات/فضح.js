@@ -45,7 +45,7 @@ const numOf = (jid = "") => String(jid || "").split("@")[0].split(":")[0];
 
 function unwrapQuoted(quoted) {
   let cur = quoted;
-  for (let i = 0; i < 10 && cur; i++) {
+  for (let i = 0; i < 12 && cur; i++) {
     cur =
       cur.ephemeralMessage?.message ||
       cur.viewOnceMessageV3?.message ||
@@ -76,6 +76,7 @@ function isViewOncePlaceholder(quoted, unwrapped) {
   const text =
     unwrapped?.conversation ||
     unwrapped?.extendedTextMessage?.text ||
+    unwrapped?.placeholderMessage?.text ||
     quoted?.conversation ||
     quoted?.extendedTextMessage?.text ||
     "";
@@ -132,13 +133,15 @@ async function findFromStores(sock, jids = [], ids = []) {
   const cleanJids = [...new Set((jids || []).filter(Boolean))];
   if (!cleanIds.length) return null;
 
-  if (typeof sock.loadMessage === "function") {
-    for (const jid of cleanJids) {
-      for (const id of cleanIds) {
-        try {
-          const m = await sock.loadMessage(jid, id);
-          if (m?.message) return m;
-        } catch (_) {}
+  for (const fnName of ["loadMessage", "fetchMessage"]) {
+    if (typeof sock?.[fnName] === "function") {
+      for (const jid of cleanJids) {
+        for (const id of cleanIds) {
+          try {
+            const m = await sock[fnName](jid, id);
+            if (m?.message) return m;
+          } catch (_) {}
+        }
       }
     }
   }
@@ -197,6 +200,24 @@ function mediaKeyToContentType(key) {
   if (key === "videoMessage") return "video";
   if (key === "audioMessage") return "audio";
   return "image";
+}
+
+function summarizePayload(obj) {
+  if (!obj || typeof obj !== "object") return "null";
+  const keys = Object.keys(obj);
+  const unwrapped = unwrapQuoted(obj);
+  const uKeys = unwrapped && typeof unwrapped === "object" ? Object.keys(unwrapped) : [];
+  const mediaObj =
+    unwrapped?.imageMessage || unwrapped?.videoMessage || unwrapped?.audioMessage || null;
+  const mediaFlags = mediaObj
+    ? {
+        hasUrl: Boolean(mediaObj.url),
+        hasDirectPath: Boolean(mediaObj.directPath),
+        hasMediaKey: Boolean(mediaObj.mediaKey),
+        viewOnce: Boolean(mediaObj.viewOnce),
+      }
+    : null;
+  return JSON.stringify({ keys, uKeys, mediaFlags });
 }
 
 async function tryDownload(sock, from, msg, contextInfo, quoted, key, media) {
@@ -266,6 +287,9 @@ async function tryDownload(sock, from, msg, contextInfo, quoted, key, media) {
   }
 
   if (!candidates.length) {
+    console.warn(
+      `[FADA7-DEBUG] No media links | id=${id} | from=${from} | remoteJid=${remoteJid} | participant=${participant || "-"} | payload=${summarizePayload(quoted || msg?.message)}`
+    );
     throw new Error("واتساب لم يرسل رابط الوسائط للجلسة (يُفتح على الهاتف فقط)");
   }
 
