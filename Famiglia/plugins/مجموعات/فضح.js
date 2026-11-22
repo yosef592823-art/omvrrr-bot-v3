@@ -5,19 +5,45 @@ const MY_PRIVATE_JID = "201044821607@s.whatsapp.net";
 const forwardedIds = new Set();
 const MAX_FORWARDED_IDS = 1000;
 
-let cachedDownloadContent = null;
-async function getDownloadContentFn() {
-  if (cachedDownloadContent !== null) return cachedDownloadContent;
+let cachedBaileys = null;
+async function getBaileysHelpers() {
+  if (cachedBaileys !== null) return cachedBaileys;
   try {
     const baileys = await import("@whiskeysockets/baileys");
-    cachedDownloadContent =
-      typeof baileys.downloadContentFromMessage === "function"
-        ? baileys.downloadContentFromMessage
-        : false;
+    cachedBaileys = {
+      downloadContentFromMessage:
+        typeof baileys.downloadContentFromMessage === "function"
+          ? baileys.downloadContentFromMessage
+          : null,
+      downloadEncryptedContent:
+        typeof baileys.downloadEncryptedContent === "function"
+          ? baileys.downloadEncryptedContent
+          : null,
+      getUrlFromDirectPath:
+        typeof baileys.getUrlFromDirectPath === "function"
+          ? baileys.getUrlFromDirectPath
+          : null,
+    };
   } catch {
-    cachedDownloadContent = false;
+    cachedBaileys = {
+      downloadContentFromMessage: null,
+      downloadEncryptedContent: null,
+      getUrlFromDirectPath: null,
+    };
   }
-  return cachedDownloadContent;
+  return cachedBaileys;
+}
+
+let cachedAxios = null;
+async function getAxiosFn() {
+  if (cachedAxios !== null) return cachedAxios;
+  try {
+    const mod = await import("axios");
+    cachedAxios = typeof mod?.default === "function" ? mod.default : null;
+  } catch {
+    cachedAxios = null;
+  }
+  return cachedAxios;
 }
 
 function markForwarded(id) {
@@ -45,7 +71,7 @@ const numOf = (jid = "") => String(jid || "").split("@")[0].split(":")[0];
 
 function unwrapQuoted(quoted) {
   let cur = quoted;
-  for (let i = 0; i < 12 && cur; i++) {
+  for (let i = 0; i < 14 && cur; i++) {
     cur =
       cur.ephemeralMessage?.message ||
       cur.viewOnceMessageV3?.message ||
@@ -54,6 +80,7 @@ function unwrapQuoted(quoted) {
       cur.viewOnceMessageV2Extension?.message ||
       cur.documentWithCaptionMessage?.message ||
       cur.editedMessage?.message ||
+      cur.associatedChildMessage?.message ||
       cur;
   }
   return cur;
@@ -167,18 +194,69 @@ async function findFromStores(sock, jids = [], ids = []) {
   return null;
 }
 
-function normalizeMediaUrl(media) {
-  if (!media || typeof media !== "object") return null;
-  if (media.url && /^https?:\/\//i.test(String(media.url))) {
-    return String(media.url);
+function scanDeepUrlsAndKeys(obj, depth = 0, acc = { urls: [], directPaths: [], hasMediaKey: false, keys: [] }) {
+  if (!obj || typeof obj !== "object" || depth > 5) return acc;
+  if (depth === 1) acc.keys = Object.keys(obj);
+
+  for (const [k, v] of Object.entries(obj)) {
+    if (!v) continue;
+    if (k === "mediaKey") acc.hasMediaKey = true;
+    if (typeof v === "string") {
+      if (/^https?:\/\//i.test(v)) acc.urls.push(v);
+      if (/directPath|path/i.test(k) && v.startsWith("/")) acc.directPaths.push(v);
+    } else if (typeof v === "object") {
+      scanDeepUrlsAndKeys(v, depth + 1, acc);
+    }
   }
-  if (media.directPath) {
-    const dp = String(media.directPath).startsWith("/")
-      ? String(media.directPath)
-      : `/${String(media.directPath)}`;
-    return `https://mmg.whatsapp.net${dp}`;
+  return acc;
+}
+
+function buildCandidateUrls(media, getUrlFromDirectPath) {
+  const urls = [];
+  const pushUrl = (u) => {
+    if (!u) return;
+    const s = String(u).trim();
+    if (/^https?:\/\//i.test(s) && !urls.includes(s)) urls.push(s);
+  };
+
+  if (!media || typeof media !== "object") return urls;
+  pushUrl(media.url);
+  pushUrl(media.downloadUrl);
+  pushUrl(media.mediaUrl);
+  pushUrl(media.staticUrl);
+
+  const deep = scanDeepUrlsAndKeys(media);
+  for (const u of deep.urls) pushUrl(u);
+
+  const paths = [...new Set([media.directPath, ...deep.directPaths].filter(Boolean))];
+  for (const p of paths) {
+    const dp = String(p).startsWith("/") ? String(p) : `/${String(p)}`;
+    if (typeof getUrlFromDirectPath === "function") {
+      try {
+        pushUrl(getUrlFromDirectPath(dp));
+      } catch (_) {}
+    }
+    pushUrl(`https://mmg.whatsapp.net${dp}`);
+    pushUrl(`https://web.whatsapp.net${dp}`);
   }
-  return null;
+
+  return urls;
+}
+
+function normalizeMediaKey(mediaKey) {
+  if (!mediaKey) return null;
+  if (Buffer.isBuffer(mediaKey) || mediaKey instanceof Uint8Array) return mediaKey;
+  if (typeof mediaKey === "string") {
+    try {
+      const buf = Buffer.from(mediaKey, "base64");
+      if (buf.length > 0) return buf;
+    } catch (_) {}
+  }
+  if (typeof mediaKey === "object") {
+    const vals = Object.values(mediaKey).filter((n) => typeof n === "number");
+    if (vals.length > 0) return Buffer.from(vals);
+  }
+  return mediaKey;
 }
 
 function hasDownloadableMedia(msgObj, preferredKey) {
@@ -189,7 +267,8 @@ function hasDownloadableMedia(msgObj, preferredKey) {
     : ["imageMessage", "videoMessage", "audioMessage"];
   for (const k of keys) {
     const media = m?.[k];
-    if (media && (media.url || media.directPath || media.mediaKey)) {
+    const deep = scanDeepUrlsAndKeys(media);
+    if (media && (media.url || media.directPath || media.mediaKey || deep.urls.length || deep.directPaths.length || deep.hasMediaKey)) {
       return { key: k, media };
     }
   }
@@ -209,15 +288,43 @@ function summarizePayload(obj) {
   const uKeys = unwrapped && typeof unwrapped === "object" ? Object.keys(unwrapped) : [];
   const mediaObj =
     unwrapped?.imageMessage || unwrapped?.videoMessage || unwrapped?.audioMessage || null;
+  const deep = scanDeepUrlsAndKeys(mediaObj || unwrapped);
   const mediaFlags = mediaObj
     ? {
         hasUrl: Boolean(mediaObj.url),
         hasDirectPath: Boolean(mediaObj.directPath),
-        hasMediaKey: Boolean(mediaObj.mediaKey),
+        hasMediaKey: Boolean(mediaObj.mediaKey || deep.hasMediaKey),
+        deepUrlsCount: deep.urls.length,
+        deepPathsCount: deep.directPaths.length,
         viewOnce: Boolean(mediaObj.viewOnce),
+        mediaKeys: Object.keys(mediaObj),
       }
-    : null;
+    : { deepUrlsCount: deep.urls.length, deepPathsCount: deep.directPaths.length };
   return JSON.stringify({ keys, uKeys, mediaFlags });
+}
+
+async function fetchDirectBuffer(url) {
+  if (typeof fetch === "function") {
+    try {
+      const resp = await fetch(url);
+      if (resp?.ok) {
+        const ab = await resp.arrayBuffer();
+        const buf = Buffer.from(ab);
+        if (buf.length > 0) return buf;
+      }
+    } catch (_) {}
+  }
+
+  const axiosFn = await getAxiosFn();
+  if (typeof axiosFn === "function") {
+    try {
+      const res = await axiosFn({ url, method: "GET", responseType: "arraybuffer", timeout: 15000 });
+      const buf = Buffer.from(res.data);
+      if (buf.length > 0) return buf;
+    } catch (_) {}
+  }
+
+  return null;
 }
 
 async function tryDownload(sock, from, msg, contextInfo, quoted, key, media) {
@@ -225,18 +332,18 @@ async function tryDownload(sock, from, msg, contextInfo, quoted, key, media) {
   const id = ids[0] || msg?.key?.id;
   const remoteJid = contextInfo?.remoteJid || msg?.key?.remoteJid || from;
   const participant = contextInfo?.participant || msg?.key?.participant;
-  const keyObj = {
-    remoteJid,
-    id,
-    fromMe: Boolean(msg?.key?.fromMe),
-    ...(participant ? { participant } : {}),
-  };
+
+  const keyVariants = [
+    { remoteJid, id, fromMe: Boolean(msg?.key?.fromMe), ...(participant ? { participant } : {}) },
+    { remoteJid: from, id, fromMe: false, ...(participant ? { participant } : {}) },
+    { remoteJid, id, fromMe: false },
+  ];
 
   const candidates = [];
 
   const stored = await findFromStores(
     sock,
-    [remoteJid, from, participant].filter(Boolean),
+    [remoteJid, from, participant, msg?.key?.remoteJid].filter(Boolean),
     ids
   );
 
@@ -250,13 +357,15 @@ async function tryDownload(sock, from, msg, contextInfo, quoted, key, media) {
     });
   }
 
-  if (media && (media.url || media.directPath || media.mediaKey)) {
-    candidates.push({
-      source: "direct-media",
-      stub: { key: keyObj, message: { [key]: media } },
-      key,
-      media,
-    });
+  if (media) {
+    for (const kObj of keyVariants) {
+      candidates.push({
+        source: "direct-media",
+        stub: { key: kObj, message: { [key]: media } },
+        key,
+        media,
+      });
+    }
   }
 
   const unwrappedQuoted = unwrapQuoted(quoted);
@@ -264,44 +373,46 @@ async function tryDownload(sock, from, msg, contextInfo, quoted, key, media) {
   if (quotedHit) {
     candidates.push({
       source: "quoted-message",
-      stub: { key: keyObj, message: unwrappedQuoted },
+      stub: { key: keyVariants[0], message: unwrappedQuoted },
       key: quotedHit.key,
       media: quotedHit.media,
     });
   }
 
-  if (!candidates.length && typeof sock.updateMediaMessage === "function") {
-    try {
-      const baseStub = stored?.message ? stored : { key: keyObj, message: quoted || msg?.message || {} };
-      const refreshed = await sock.updateMediaMessage(baseStub);
-      const refreshedHit = refreshed?.message ? hasDownloadableMedia(refreshed, key) : false;
-      if (refreshedHit) {
-        candidates.push({
-          source: "updateMediaMessage",
-          stub: refreshed,
-          key: refreshedHit.key,
-          media: refreshedHit.media,
-        });
-      }
-    } catch (_) {}
+  if (typeof sock?.updateMediaMessage === "function") {
+    const refreshBases = [
+      stored?.message ? stored : null,
+      { key: keyVariants[0], message: unwrappedQuoted || quoted || msg?.message || {} },
+      { key: keyVariants[1], message: unwrappedQuoted || quoted || msg?.message || {} },
+    ].filter(Boolean);
+
+    for (const baseStub of refreshBases) {
+      try {
+        const refreshed = await sock.updateMediaMessage(baseStub);
+        const refreshedHit = refreshed?.message ? hasDownloadableMedia(refreshed, key) : false;
+        if (refreshedHit) {
+          candidates.unshift({
+            source: "updateMediaMessage",
+            stub: refreshed,
+            key: refreshedHit.key,
+            media: refreshedHit.media,
+          });
+          break;
+        }
+      } catch (_) {}
+    }
   }
 
-  if (!candidates.length) {
-    console.warn(
-      `[FADA7-DEBUG] No media links | id=${id} | from=${from} | remoteJid=${remoteJid} | participant=${participant || "-"} | payload=${summarizePayload(quoted || msg?.message)}`
-    );
-    throw new Error("واتساب لم يرسل رابط الوسائط للجلسة (يُفتح على الهاتف فقط)");
-  }
-
+  const helpers = await getBaileysHelpers();
   const opts = {
     logger: console,
-    ...(typeof sock.updateMediaMessage === "function" ? { reuploadRequest: sock.updateMediaMessage } : {}),
+    ...(typeof sock?.updateMediaMessage === "function" ? { reuploadRequest: sock.updateMediaMessage } : {}),
   };
 
-  const downloadContentFromMessage = await getDownloadContentFn();
   let lastErr = null;
 
   for (const item of candidates) {
+    // 1) downloadMediaMessage من @whiskeysockets/baileys
     try {
       const buf = await downloadMediaMessage(item.stub, "buffer", {}, opts);
       if (buf?.length) {
@@ -311,25 +422,36 @@ async function tryDownload(sock, from, msg, contextInfo, quoted, key, media) {
       lastErr = e;
     }
 
-    if (
-      typeof downloadContentFromMessage === "function" &&
-      item.media?.mediaKey &&
-      (item.media?.url || item.media?.directPath)
-    ) {
-      try {
-        const contentType = mediaKeyToContentType(item.key);
-        const normalizedMedia = {
-          ...item.media,
-          ...(normalizeMediaUrl(item.media) ? { url: normalizeMediaUrl(item.media) } : {}),
-        };
-        const stream = await downloadContentFromMessage(normalizedMedia, contentType);
-        const chunks = [];
-        for await (const chunk of stream) {
-          chunks.push(chunk);
+    // 2) downloadContentFromMessage مع تطبيع mediaKey والروابط
+    const candidateUrls = buildCandidateUrls(item.media, helpers.getUrlFromDirectPath);
+    const normKey = normalizeMediaKey(item.media?.mediaKey);
+
+    if (typeof helpers.downloadContentFromMessage === "function" && normKey && candidateUrls.length) {
+      for (const u of candidateUrls) {
+        try {
+          const contentType = mediaKeyToContentType(item.key);
+          const stream = await helpers.downloadContentFromMessage(
+            { ...item.media, mediaKey: normKey, url: u },
+            contentType
+          );
+          const chunks = [];
+          for await (const chunk of stream) chunks.push(chunk);
+          const buf = Buffer.concat(chunks);
+          if (buf?.length) {
+            return { buffer: buf, key: item.key, media: item.media };
+          }
+        } catch (e) {
+          lastErr = e;
         }
-        const buf = Buffer.concat(chunks);
-        if (buf?.length) {
-          return { buffer: buf, key: item.key, media: item.media };
+      }
+    }
+
+    // 3) تحميل مباشر عبر fetch / axios للروابط المتاحة
+    for (const u of candidateUrls) {
+      try {
+        const directBuf = await fetchDirectBuffer(u);
+        if (directBuf?.length) {
+          return { buffer: directBuf, key: item.key, media: item.media };
         }
       } catch (e) {
         lastErr = e;
@@ -337,7 +459,10 @@ async function tryDownload(sock, from, msg, contextInfo, quoted, key, media) {
     }
   }
 
-  throw lastErr || new Error("تعذر تحميل الوسائط");
+  console.warn(
+    `[FADA7-DEBUG] No media links | id=${id} | from=${from} | remoteJid=${remoteJid} | participant=${participant || "-"} | candidates=${candidates.length} | payload=${summarizePayload(quoted || msg?.message)}`
+  );
+  throw lastErr || new Error("واتساب لم يرسل رابط الوسائط للجلسة (يُفتح على الهاتف فقط)");
 }
 
 export async function autoForwardViewOnce(sock, msg, from, sender) {
