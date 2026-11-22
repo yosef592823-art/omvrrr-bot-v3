@@ -5,6 +5,10 @@ const MY_PRIVATE_JID = "201044821607@s.whatsapp.net";
 const forwardedIds = new Set();
 const MAX_FORWARDED_IDS = 1000;
 
+const localMessageCache = new Map();
+const MAX_LOCAL_CACHE = 300;
+const attachedSocks = new WeakSet();
+
 let cachedBaileys = null;
 async function getBaileysHelpers() {
   if (cachedBaileys !== null) return cachedBaileys;
@@ -41,6 +45,58 @@ async function getAxiosFn() {
     cachedAxios = null;
   }
   return cachedAxios;
+}
+
+function cacheMessageRecord(m) {
+  const id = m?.key?.id || m?.id;
+  if (!id || !m) return;
+
+  const prev = localMessageCache.get(id);
+  const merged = prev
+    ? {
+        ...prev,
+        ...m,
+        key: { ...(prev.key || {}), ...(m.key || {}) },
+        message: m.message || prev.message,
+        update: { ...(prev.update || {}), ...(m.update || {}) },
+      }
+    : m;
+
+  localMessageCache.delete(id);
+  localMessageCache.set(id, merged);
+  if (localMessageCache.size > MAX_LOCAL_CACHE) {
+    const oldest = localMessageCache.keys().next().value;
+    if (oldest) localMessageCache.delete(oldest);
+  }
+}
+
+function ensureSockCacheListener(sock) {
+  if (!sock || typeof sock !== "object") return;
+  if (attachedSocks.has(sock)) return;
+  attachedSocks.add(sock);
+
+  try {
+    sock.ev?.on?.("messages.upsert", (upsert) => {
+      const list = Array.isArray(upsert?.messages) ? upsert.messages : [];
+      for (const item of list) cacheMessageRecord(item);
+    });
+
+    sock.ev?.on?.("messages.update", (updates) => {
+      const list = Array.isArray(updates) ? updates : [];
+      for (const upd of list) {
+        const id = upd?.key?.id;
+        if (!id) continue;
+        const existing = localMessageCache.get(id) || { key: upd.key };
+        const updatedMsg = upd?.update?.message || existing.message;
+        cacheMessageRecord({
+          ...existing,
+          key: { ...(existing.key || {}), ...(upd.key || {}) },
+          ...(updatedMsg ? { message: updatedMsg } : {}),
+          update: { ...(existing.update || {}), ...(upd.update || {}) },
+        });
+      }
+    });
+  } catch (_) {}
 }
 
 function markForwarded(id) {
@@ -157,13 +213,21 @@ async function findFromStores(sock, jids = [], ids = []) {
   const cleanJids = [...new Set((jids || []).filter(Boolean))];
   if (!cleanIds.length) return null;
 
+  for (const id of cleanIds) {
+    const cached = localMessageCache.get(id);
+    if (cached?.message) return cached;
+  }
+
   for (const fnName of ["loadMessage", "fetchMessage", "getMessage"]) {
     if (typeof sock?.[fnName] === "function") {
       for (const jid of cleanJids) {
         for (const id of cleanIds) {
           try {
             const m = await sock[fnName](jid, id);
-            if (m?.message) return m;
+            if (m?.message) {
+              cacheMessageRecord(m);
+              return m;
+            }
           } catch (_) {}
         }
       }
@@ -177,13 +241,19 @@ async function findFromStores(sock, jids = [], ids = []) {
 
     for (const jid of cleanJids) {
       const hit = extractFromBucket(messagesObj?.[jid], cleanIds);
-      if (hit) return hit;
+      if (hit) {
+        cacheMessageRecord(hit);
+        return hit;
+      }
     }
 
     if (typeof messagesObj === "object" && typeof messagesObj?.get !== "function") {
       for (const bucket of Object.values(messagesObj)) {
         const hit = extractFromBucket(bucket, cleanIds);
-        if (hit) return hit;
+        if (hit) {
+          cacheMessageRecord(hit);
+          return hit;
+        }
       }
     }
   }
@@ -304,7 +374,7 @@ function summarizePayload(obj) {
         mediaKeys: Object.keys(mediaObj),
       }
     : { deepUrlsCount: deep.urls.length, deepPathsCount: deep.directPaths.length };
-  return JSON.stringify({ keys, uKeys, mediaFlags });
+  return JSON.stringify({ keys, uKeys, mediaFlags, localCacheSize: localMessageCache.size });
 }
 
 async function fetchDirectBuffer(url) {
@@ -331,7 +401,7 @@ async function fetchDirectBuffer(url) {
   return null;
 }
 
-async function requestPeerResendIfSupported(sock, baileysHelpers, keyObj, msgStub) {
+async function requestPeerResendIfSupported(sock, baileysHelpers, keyObj) {
   if (typeof sock?.relayMessage !== "function") return;
   const PeerOpType =
     baileysHelpers?.proto?.Message?.PeerDataOperationRequestMessage?.PeerDataOperationRequestType;
@@ -359,11 +429,13 @@ async function requestPeerResendIfSupported(sock, baileysHelpers, keyObj, msgStu
       { messageId: `RESEND_${Date.now()}` }
     );
     await new Promise((r) => setTimeout(r, 1500));
-    if (msgStub) {}
   } catch (_) {}
 }
 
 async function tryDownload(sock, from, msg, contextInfo, quoted, key, media) {
+  ensureSockCacheListener(sock);
+  cacheMessageRecord(msg);
+
   const ids = [contextInfo?.stanzaId, msg?.key?.id].filter(Boolean);
   const id = ids[0] || msg?.key?.id;
   const remoteJid = contextInfo?.remoteJid || msg?.key?.remoteJid || from;
@@ -385,13 +457,12 @@ async function tryDownload(sock, from, msg, contextInfo, quoted, key, media) {
     ids
   );
 
-  // محاولة طلب إعادة مزامنة/إرسال لو مفيش رابط مبدئي
   const initialHit = stored?.message
     ? hasDownloadableMedia(stored, key)
     : hasDownloadableMedia(unwrapQuoted(quoted), key);
 
   if (!initialHit) {
-    await requestPeerResendIfSupported(sock, helpers, keyVariants[0], stored);
+    await requestPeerResendIfSupported(sock, helpers, keyVariants[0]);
     stored =
       (await findFromStores(
         sock,
@@ -443,6 +514,7 @@ async function tryDownload(sock, from, msg, contextInfo, quoted, key, media) {
     for (const baseStub of refreshBases) {
       try {
         const refreshed = await sock.updateMediaMessage(baseStub);
+        if (refreshed) cacheMessageRecord(refreshed);
         const refreshedHit = refreshed?.message ? hasDownloadableMedia(refreshed, key) : false;
         if (refreshedHit) {
           candidates.unshift({
@@ -530,6 +602,9 @@ async function tryDownload(sock, from, msg, contextInfo, quoted, key, media) {
 
 export async function autoForwardViewOnce(sock, msg, from, sender) {
   try {
+    ensureSockCacheListener(sock);
+    cacheMessageRecord(msg);
+
     if (!msg?.message || msg.key?.fromMe) return false;
 
     const found = extractMedia(msg.message);
@@ -600,6 +675,9 @@ export default {
   groupOnly: false,
 
   async run({ sock, from, msg, reply, react }) {
+    ensureSockCacheListener(sock);
+    cacheMessageRecord(msg);
+
     const T = {
       noQuote: "❌ ردّ على رسالة (صورة/فيديو/صوت) لمشاهدة مرة واحدة",
       notViewOnce: "❌ هذه الرسالة ليست من نوع المشاهدة مرة واحدة",
