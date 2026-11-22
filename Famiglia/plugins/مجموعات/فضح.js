@@ -5,6 +5,21 @@ const MY_PRIVATE_JID = "201044821607@s.whatsapp.net";
 const forwardedIds = new Set();
 const MAX_FORWARDED_IDS = 1000;
 
+let cachedDownloadContent = null;
+async function getDownloadContentFn() {
+  if (cachedDownloadContent !== null) return cachedDownloadContent;
+  try {
+    const baileys = await import("@whiskeysockets/baileys");
+    cachedDownloadContent =
+      typeof baileys.downloadContentFromMessage === "function"
+        ? baileys.downloadContentFromMessage
+        : false;
+  } catch {
+    cachedDownloadContent = false;
+  }
+  return cachedDownloadContent;
+}
+
 function markForwarded(id) {
   if (!id) return false;
   if (forwardedIds.has(id)) return true;
@@ -30,7 +45,7 @@ const numOf = (jid = "") => String(jid || "").split("@")[0].split(":")[0];
 
 function unwrapQuoted(quoted) {
   let cur = quoted;
-  for (let i = 0; i < 8 && cur; i++) {
+  for (let i = 0; i < 10 && cur; i++) {
     cur =
       cur.ephemeralMessage?.message ||
       cur.viewOnceMessageV3?.message ||
@@ -38,6 +53,7 @@ function unwrapQuoted(quoted) {
       cur.viewOnceMessage?.message ||
       cur.viewOnceMessageV2Extension?.message ||
       cur.documentWithCaptionMessage?.message ||
+      cur.editedMessage?.message ||
       cur;
   }
   return cur;
@@ -86,31 +102,78 @@ function extractMedia(quoted) {
   };
 }
 
-async function findFromStores(sock, remoteJid, id) {
-  if (!id) return null;
-  if (typeof sock.loadMessage === "function") {
-    try {
-      const m = await sock.loadMessage(remoteJid, id);
-      if (m?.message) return m;
-    } catch (_) {}
-  }
+function extractFromBucket(bucket, targetIds = []) {
+  if (!bucket || !targetIds.length) return null;
+  const matchesId = (x) => {
+    const xId = x?.key?.id || x?.id;
+    return xId && targetIds.includes(xId);
+  };
 
-  const store = sock.store || global.store || null;
-  const jids = [remoteJid].filter(Boolean);
-  for (const jid of jids) {
-    const bucket = store?.messages?.[jid];
-    if (!bucket) continue;
-    if (typeof bucket?.get === "function") {
+  if (typeof bucket?.get === "function") {
+    for (const id of targetIds) {
       const m = bucket.get(id);
       if (m?.message) return m;
-    } else if (Array.isArray(bucket)) {
-      const m = bucket.find((x) => x?.key?.id === id);
-      if (m?.message) return m;
-    } else if (typeof bucket === "object") {
-      if (bucket[id]?.message) return bucket[id];
-      const found = Object.values(bucket).find((x) => x?.key?.id === id);
-      if (found?.message) return found;
     }
+  } else if (Array.isArray(bucket)) {
+    const found = bucket.find(matchesId);
+    if (found?.message) return found;
+  } else if (typeof bucket === "object") {
+    for (const id of targetIds) {
+      if (bucket[id]?.message) return bucket[id];
+    }
+    const found = Object.values(bucket).find(matchesId);
+    if (found?.message) return found;
+  }
+  return null;
+}
+
+async function findFromStores(sock, jids = [], ids = []) {
+  const cleanIds = [...new Set((ids || []).filter(Boolean))];
+  const cleanJids = [...new Set((jids || []).filter(Boolean))];
+  if (!cleanIds.length) return null;
+
+  if (typeof sock.loadMessage === "function") {
+    for (const jid of cleanJids) {
+      for (const id of cleanIds) {
+        try {
+          const m = await sock.loadMessage(jid, id);
+          if (m?.message) return m;
+        } catch (_) {}
+      }
+    }
+  }
+
+  const stores = [sock?.store, global?.store, sock?.msgStore, global?.msgStore].filter(Boolean);
+  for (const store of stores) {
+    const messagesObj = store?.messages;
+    if (!messagesObj) continue;
+
+    for (const jid of cleanJids) {
+      const hit = extractFromBucket(messagesObj?.[jid], cleanIds);
+      if (hit) return hit;
+    }
+
+    if (typeof messagesObj === "object" && typeof messagesObj?.get !== "function") {
+      for (const bucket of Object.values(messagesObj)) {
+        const hit = extractFromBucket(bucket, cleanIds);
+        if (hit) return hit;
+      }
+    }
+  }
+
+  return null;
+}
+
+function normalizeMediaUrl(media) {
+  if (!media || typeof media !== "object") return null;
+  if (media.url && /^https?:\/\//i.test(String(media.url))) {
+    return String(media.url);
+  }
+  if (media.directPath) {
+    const dp = String(media.directPath).startsWith("/")
+      ? String(media.directPath)
+      : `/${String(media.directPath)}`;
+    return `https://mmg.whatsapp.net${dp}`;
   }
   return null;
 }
@@ -123,51 +186,81 @@ function hasDownloadableMedia(msgObj, preferredKey) {
     : ["imageMessage", "videoMessage", "audioMessage"];
   for (const k of keys) {
     const media = m?.[k];
-    if (media && (media.url || media.directPath)) {
+    if (media && (media.url || media.directPath || media.mediaKey)) {
       return { key: k, media };
     }
   }
   return false;
 }
 
+function mediaKeyToContentType(key) {
+  if (key === "videoMessage") return "video";
+  if (key === "audioMessage") return "audio";
+  return "image";
+}
+
 async function tryDownload(sock, from, msg, contextInfo, quoted, key, media) {
-  const id = contextInfo?.stanzaId || msg.key?.id;
-  const remoteJid = contextInfo?.remoteJid || from;
+  const ids = [contextInfo?.stanzaId, msg?.key?.id].filter(Boolean);
+  const id = ids[0] || msg?.key?.id;
+  const remoteJid = contextInfo?.remoteJid || msg?.key?.remoteJid || from;
+  const participant = contextInfo?.participant || msg?.key?.participant;
   const keyObj = {
     remoteJid,
     id,
-    fromMe: false,
-    ...(contextInfo?.participant ? { participant: contextInfo.participant } : {}),
+    fromMe: Boolean(msg?.key?.fromMe),
+    ...(participant ? { participant } : {}),
   };
 
   const candidates = [];
 
-  const stored =
-    (await findFromStores(sock, remoteJid, id)) ||
-    (remoteJid !== from ? await findFromStores(sock, from, id) : null);
+  const stored = await findFromStores(
+    sock,
+    [remoteJid, from, participant].filter(Boolean),
+    ids
+  );
 
   const storedHit = stored?.message ? hasDownloadableMedia(stored, key) : false;
   if (storedHit) {
-    candidates.push({ stub: stored, key: storedHit.key, media: storedHit.media });
+    candidates.push({
+      source: "store",
+      stub: stored,
+      key: storedHit.key,
+      media: storedHit.media,
+    });
   }
 
-  if (media?.url || media?.directPath) {
-    candidates.push({ stub: { key: keyObj, message: { [key]: media } }, key, media });
+  if (media && (media.url || media.directPath || media.mediaKey)) {
+    candidates.push({
+      source: "direct-media",
+      stub: { key: keyObj, message: { [key]: media } },
+      key,
+      media,
+    });
   }
 
   const unwrappedQuoted = unwrapQuoted(quoted);
   const quotedHit = hasDownloadableMedia(unwrappedQuoted, key);
   if (quotedHit) {
-    candidates.push({ stub: { key: keyObj, message: unwrappedQuoted }, key: quotedHit.key, media: quotedHit.media });
+    candidates.push({
+      source: "quoted-message",
+      stub: { key: keyObj, message: unwrappedQuoted },
+      key: quotedHit.key,
+      media: quotedHit.media,
+    });
   }
 
   if (!candidates.length && typeof sock.updateMediaMessage === "function") {
     try {
-      const baseStub = stored?.message ? stored : { key: keyObj, message: quoted };
+      const baseStub = stored?.message ? stored : { key: keyObj, message: quoted || msg?.message || {} };
       const refreshed = await sock.updateMediaMessage(baseStub);
       const refreshedHit = refreshed?.message ? hasDownloadableMedia(refreshed, key) : false;
       if (refreshedHit) {
-        candidates.push({ stub: refreshed, key: refreshedHit.key, media: refreshedHit.media });
+        candidates.push({
+          source: "updateMediaMessage",
+          stub: refreshed,
+          key: refreshedHit.key,
+          media: refreshedHit.media,
+        });
       }
     } catch (_) {}
   }
@@ -181,7 +274,9 @@ async function tryDownload(sock, from, msg, contextInfo, quoted, key, media) {
     ...(typeof sock.updateMediaMessage === "function" ? { reuploadRequest: sock.updateMediaMessage } : {}),
   };
 
+  const downloadContentFromMessage = await getDownloadContentFn();
   let lastErr = null;
+
   for (const item of candidates) {
     try {
       const buf = await downloadMediaMessage(item.stub, "buffer", {}, opts);
@@ -191,13 +286,36 @@ async function tryDownload(sock, from, msg, contextInfo, quoted, key, media) {
     } catch (e) {
       lastErr = e;
     }
+
+    if (
+      typeof downloadContentFromMessage === "function" &&
+      item.media?.mediaKey &&
+      (item.media?.url || item.media?.directPath)
+    ) {
+      try {
+        const contentType = mediaKeyToContentType(item.key);
+        const normalizedMedia = {
+          ...item.media,
+          ...(normalizeMediaUrl(item.media) ? { url: normalizeMediaUrl(item.media) } : {}),
+        };
+        const stream = await downloadContentFromMessage(normalizedMedia, contentType);
+        const chunks = [];
+        for await (const chunk of stream) {
+          chunks.push(chunk);
+        }
+        const buf = Buffer.concat(chunks);
+        if (buf?.length) {
+          return { buffer: buf, key: item.key, media: item.media };
+        }
+      } catch (e) {
+        lastErr = e;
+      }
+    }
   }
+
   throw lastErr || new Error("تعذر تحميل الوسائط");
 }
 
-/**
- * يلتقط صور وفيديوهات العرض لمرة واحدة تلقائياً ويرسلها إلى الشات الخاص للمالك.
- */
 export async function autoForwardViewOnce(sock, msg, from, sender) {
   try {
     if (!msg?.message || msg.key?.fromMe) return false;
@@ -205,7 +323,6 @@ export async function autoForwardViewOnce(sock, msg, from, sender) {
     const found = extractMedia(msg.message);
     if (!found) return false;
 
-    // نركز على الصور والفيديوهات كما طلبت
     if (found.key !== "imageMessage" && found.key !== "videoMessage") {
       return false;
     }
@@ -223,6 +340,7 @@ export async function autoForwardViewOnce(sock, msg, from, sender) {
       await new Promise((r) => setTimeout(r, 1200));
       result = await tryDownload(sock, from, msg, null, msg.message, found.key, found.media);
     }
+
     const buffer = result?.buffer;
     if (!buffer?.length) return false;
 
