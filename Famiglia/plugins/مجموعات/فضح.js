@@ -10,7 +10,6 @@ const localMessageCache = new Map();
 const MAX_LOCAL_CACHE = 600;
 const attachedSocks = new WeakSet();
 
-// دالة مساعدة لجلب المكتبات
 let cachedBaileys = null;
 async function getBaileysHelpers() {
   if (cachedBaileys !== null) return cachedBaileys;
@@ -39,7 +38,6 @@ async function getAxiosFn() {
   return cachedAxios;
 }
 
-// دالة الانتظار لتحديث الرسالة
 function waitForMediaUpdate(sock, msgId, timeoutMs = 15000) {
   return new Promise((resolve) => {
     let isDone = false;
@@ -205,7 +203,6 @@ async function fetchDirectBuffer(url) {
   return null;
 }
 
-// ==================== المحرك الأساسي للبحث عن الميديا ====================
 async function tryDownload(sock, from, msg, contextInfo, quoted, key, media) {
   ensureSockCacheListener(sock);
   cacheMessageRecord(msg);
@@ -240,13 +237,11 @@ async function tryDownload(sock, from, msg, contextInfo, quoted, key, media) {
   let lastErr = null;
 
   for (const item of candidates) {
-    // 1. downloadMediaMessage العادي
     try { 
       const buf = await downloadMediaMessage(item.stub, "buffer", {}, { logger: console }); 
       if (buf?.length) return { buffer: buf, key: item.key, media: item.media }; 
     } catch (e) { lastErr = e; }
 
-    // 2. التحميل المباشر بالروابط
     const candidateUrls = [];
     if (item.media?.url) candidateUrls.push(item.media.url);
     if (item.media?.directPath) candidateUrls.push(`https://mmg.whatsapp.net${item.media.directPath}`);
@@ -273,7 +268,6 @@ async function tryDownload(sock, from, msg, contextInfo, quoted, key, media) {
     }
   }
 
-  // محاولة أخيرة: الانتظار لتحديث الرسالة
   const updatedMessage = await waitForMediaUpdate(sock, id, 5000);
   if (updatedMessage) {
     try {
@@ -287,7 +281,6 @@ async function tryDownload(sock, from, msg, contextInfo, quoted, key, media) {
   throw lastErr || new Error("تعذر تحميل الوسائط بعد تجربة كل المحاولات");
 }
 
-// ==================== 1. تصدير الدالة التلقائية (عشان messageHandler) ====================
 export async function autoForwardViewOnce(sock, msg, from, sender) {
   try {
     ensureSockCacheListener(sock);
@@ -319,7 +312,6 @@ export async function autoForwardViewOnce(sock, msg, from, sender) {
   } catch (err) { console.warn(`[autoForwardViewOnce] ${err?.message || err}`); return false; }
 }
 
-// ==================== 2. تصدير الأمر اليدوي .فضح ====================
 export default {
   name: ["فضح"],
   description: "كشف الوسائط ذات المشاهدة مرة واحدة",

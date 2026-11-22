@@ -413,7 +413,7 @@ export async function createConnection({
       },
       printQRInTerminal: !useCode,
       logger: pino({ level: "silent" }),
-      // ⚠️ السطر السحري اللي هيغير هوية البوت لأندرويد ويجيب الميديا
+      // ⚠️ السطر ده هو اللي بيجبر واتساب يبعت الميديا
       browser: ["Android", "Chrome", "120.0.0"],
       syncFullHistory: false,
       markOnlineOnConnect: false,
