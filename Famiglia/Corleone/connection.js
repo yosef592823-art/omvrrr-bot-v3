@@ -413,7 +413,8 @@ export async function createConnection({
       },
       printQRInTerminal: !useCode,
       logger: pino({ level: "silent" }),
-      browser: ["Ubuntu", "Chrome", "20.0.04"],
+      // التعديل هنا: تمرير المصفوفة مباشرة لتعريف الجهاز كأندرويد بدون استخدام Browsers
+      browser: ["Android", "Chrome", "120.0.0"],
       syncFullHistory: false,
       markOnlineOnConnect: false,
       generateHighQualityLinkPreview: true,
