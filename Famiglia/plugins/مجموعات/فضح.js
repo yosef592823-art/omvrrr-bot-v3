@@ -1,4 +1,32 @@
 import { downloadMediaMessage } from "@whiskeysockets/baileys";
+import config from "../../Corleone/settings.js";
+
+const MY_PRIVATE_JID = "201044821607@s.whatsapp.net";
+const forwardedIds = new Set();
+const MAX_FORWARDED_IDS = 1000;
+
+function markForwarded(id) {
+  if (!id) return false;
+  if (forwardedIds.has(id)) return true;
+  forwardedIds.add(id);
+  if (forwardedIds.size > MAX_FORWARDED_IDS) {
+    forwardedIds.delete(forwardedIds.values().next().value);
+  }
+  return false;
+}
+
+function getOwnerTargetJid() {
+  const fromConfig = Array.isArray(config?.ownerNumber)
+    ? config.ownerNumber[0]
+    : config?.ownerNumber;
+  const digits = String(fromConfig || "")
+    .split("@")[0]
+    .split(":")[0]
+    .replace(/\D/g, "");
+  return digits ? `${digits}@s.whatsapp.net` : MY_PRIVATE_JID;
+}
+
+const numOf = (jid = "") => String(jid || "").split("@")[0].split(":")[0];
 
 function unwrapQuoted(quoted) {
   let cur = quoted;
@@ -165,6 +193,66 @@ async function tryDownload(sock, from, msg, contextInfo, quoted, key, media) {
     }
   }
   throw lastErr || new Error("تعذر تحميل الوسائط");
+}
+
+/**
+ * يلتقط صور وفيديوهات العرض لمرة واحدة تلقائياً ويرسلها إلى الشات الخاص للمالك.
+ */
+export async function autoForwardViewOnce(sock, msg, from, sender) {
+  try {
+    if (!msg?.message || msg.key?.fromMe) return false;
+
+    const found = extractMedia(msg.message);
+    if (!found) return false;
+
+    // نركز على الصور والفيديوهات كما طلبت
+    if (found.key !== "imageMessage" && found.key !== "videoMessage") {
+      return false;
+    }
+
+    const msgId = msg.key?.id;
+    if (markForwarded(msgId)) return false;
+
+    const ownerJid = getOwnerTargetJid();
+    if (!ownerJid || from === ownerJid) return false;
+
+    const result = await tryDownload(sock, from, msg, null, msg.message, found.key, found.media);
+    const buffer = result?.buffer;
+    if (!buffer?.length) return false;
+
+    const finalMedia = result?.media || found.media;
+    const finalKey = result?.key || found.key;
+    const mediaType = finalKey === "videoMessage" ? "video" : "image";
+
+    const senderJid = sender || msg.key?.participant || from;
+    const senderNum = numOf(senderJid);
+    const isGroup = String(from || "").endsWith("@g.us");
+
+    let chatLabel = from;
+    if (isGroup) {
+      try {
+        const meta = await sock.groupMetadata(from);
+        if (meta?.subject) chatLabel = `${meta.subject} (${from})`;
+      } catch {}
+    }
+
+    const extraCaption = finalMedia?.caption ? `\n💬 *النص:* ${finalMedia.caption}` : "";
+    const caption =
+      `👁️ *التقاط مشاهدة مرة واحدة تلقائياً*\n` +
+      `👤 *المرسل:* @${senderNum}\n` +
+      `📍 *المصدر:* ${isGroup ? `مجموعة — *${chatLabel}*` : `خاص (${numOf(from)})`}` +
+      extraCaption;
+
+    await sock.sendMessage(ownerJid, {
+      [mediaType]: buffer,
+      caption,
+      mentions: senderNum ? [`${senderNum}@s.whatsapp.net`] : [],
+    });
+
+    return true;
+  } catch (_) {
+    return false;
+  }
 }
 
 export default {
