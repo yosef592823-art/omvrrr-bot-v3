@@ -5,7 +5,7 @@ import makeWASocket, {
   initAuthCreds,
   BufferJSON,
   proto,
-} from "@whiskeysockets/baileys";
+} from "@outlaw1/baileys";
 import pino from "pino";
 import { mkdir } from "fs/promises";
 import path from "path";

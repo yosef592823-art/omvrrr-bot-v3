@@ -14,6 +14,7 @@
   },
   "dependencies": {
     "@napi-rs/canvas": "^0.1.80",
+    "@outlaw1/baileys": "^0.0.4",
     "@whiskeysockets/baileys": "^7.0.0-rc14",
     "axios": "^1.7.9",
     "chalk": "^5.4.0",
