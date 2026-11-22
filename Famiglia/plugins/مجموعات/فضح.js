@@ -2,15 +2,30 @@ import { downloadMediaMessage } from "@whiskeysockets/baileys";
 
 function unwrapQuoted(quoted) {
   let cur = quoted;
-  for (let i = 0; i < 6 && cur; i++) {
+  for (let i = 0; i < 8 && cur; i++) {
     cur =
       cur.ephemeralMessage?.message ||
+      cur.viewOnceMessageV3?.message ||
       cur.viewOnceMessageV2?.message ||
       cur.viewOnceMessage?.message ||
       cur.viewOnceMessageV2Extension?.message ||
+      cur.documentWithCaptionMessage?.message ||
       cur;
   }
   return cur;
+}
+
+function hasViewOnceWrapper(obj) {
+  if (!obj || typeof obj !== "object") return false;
+  return Boolean(
+    obj.viewOnceMessage ||
+      obj.viewOnceMessageV2 ||
+      obj.viewOnceMessageV3 ||
+      obj.viewOnceMessageV2Extension ||
+      obj.ephemeralMessage?.message?.viewOnceMessage ||
+      obj.ephemeralMessage?.message?.viewOnceMessageV2 ||
+      obj.ephemeralMessage?.message?.viewOnceMessageV3
+  );
 }
 
 function extractMedia(quoted) {
@@ -18,14 +33,13 @@ function extractMedia(quoted) {
   if (!message) return null;
   const key = ["imageMessage", "videoMessage", "audioMessage"].find((k) => Boolean(message?.[k]));
   if (!key) return null;
+
   const isViewOnce = Boolean(
-    quoted?.viewOnceMessageV2 ||
-    quoted?.viewOnceMessage ||
-    quoted?.viewOnceMessageV2Extension ||
-    quoted?.ephemeralMessage?.message?.viewOnceMessageV2 ||
-    quoted?.ephemeralMessage?.message?.viewOnceMessage ||
-    message?.[key]?.viewOnce
+    hasViewOnceWrapper(quoted) ||
+      hasViewOnceWrapper(message) ||
+      message?.[key]?.viewOnce === true
   );
+
   if (!isViewOnce) return null;
   return { key, media: message[key], unwrappedMessage: message };
 }
@@ -65,10 +79,13 @@ async function tryDownload(sock, from, msg, contextInfo, quoted, key, media) {
     fromMe: false,
     ...(contextInfo?.participant ? { participant: contextInfo.participant } : {}),
   };
-  const opts = { logger: console, reuploadRequest: sock.updateMediaMessage };
+  const opts = {
+    logger: console,
+    ...(typeof sock.updateMediaMessage === "function" ? { reuploadRequest: sock.updateMediaMessage } : {}),
+  };
 
   const candidates = [];
-  const stored = await findFromStores(sock, remoteJid, id) || await findFromStores(sock, from, id);
+  const stored = (await findFromStores(sock, remoteJid, id)) || (await findFromStores(sock, from, id));
   if (stored?.message) candidates.push(stored);
   candidates.push({ key: keyObj, message: { [key]: media } });
   candidates.push({ key: keyObj, message: quoted });
@@ -88,8 +105,9 @@ async function tryDownload(sock, from, msg, contextInfo, quoted, key, media) {
 export default {
   name: ["فضح"],
   description: "كشف الوسائط ذات المشاهدة مرة واحدة",
-  category: "المجموعات",
+  category: "عام",
   ownerOnly: false,
+  groupOnly: false,
 
   async run({ sock, from, msg, reply, react }) {
     const T = {
@@ -113,16 +131,6 @@ export default {
 
       const found = extractMedia(quoted);
       if (!found) return await reply({ text: T.notViewOnce });
-
-      console.log("FADH_DEBUG:", {
-        quotedKeys: Object.keys(quoted || {}),
-        unwrappedKeys: Object.keys(found.unwrappedMessage || {}),
-        key: found.key,
-        hasUrl: Boolean(found.media?.url),
-        hasDirectPath: Boolean(found.media?.directPath),
-        hasMediaKey: Boolean(found.media?.mediaKey),
-        stanzaId: contextInfo?.stanzaId,
-      });
 
       await react("👁️");
 
