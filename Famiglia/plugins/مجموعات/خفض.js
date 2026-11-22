@@ -43,15 +43,14 @@ function resolveParticipantJid(rawJid, participants = []) {
 
 export default {
   name: ["خفض", "نزل"],
-  description: "ينزع الإشراف عن عضو في المجموعة مع زر خد رول لرفعه",
+  description: "ينزع الإشراف عن عضو في المجموعة بصمت دون إرسال رسالة",
   category: "المجموعات",
   groupOnly: true,
   botAdmin: true,
   adminOnly: true,
 
-  async run({ sock, from, msg, groupMeta, clearGroupCache, reply, senderNum, sender }) {
+  async run({ sock, from, msg, groupMeta, clearGroupCache }) {
     try {
-      const prefix = global.prefix || ".";
       let participants = groupMeta?.participants || [];
 
       if (!participants.length && typeof sock.groupMetadata === "function") {
@@ -69,15 +68,10 @@ export default {
 
       const mentioned = contextInfo?.mentionedJid || [];
       const targetRaw = mentioned[0] || contextInfo?.participantAlt || contextInfo?.participant;
-
-      if (!targetRaw) {
-        return await reply({ text: "❌ اذكر المستخدم لإزالة إشرافه أو ردّ عليه." });
-      }
+      if (!targetRaw) return;
 
       const targetJid = resolveParticipantJid(targetRaw, participants);
-      if (!targetJid) {
-        return await reply({ text: "❌ تعذّر تحديد هوية المستخدم." });
-      }
+      if (!targetJid) return;
 
       const targetDigits = targetJid.split("@")[0].replace(/\D/g, "");
       const targetParticipant = participants.find((p) => {
@@ -92,49 +86,11 @@ export default {
         );
       });
 
-      if (targetParticipant?.admin === "superadmin") {
-        return await reply({ text: "❌ لا يمكنك إزالة إشراف منشئ المجموعة." });
-      }
-
-      if (targetParticipant && targetParticipant.admin !== "admin") {
-        return await reply({ text: "❌ هذا المستخدم ليس مشرفاً." });
-      }
+      if (targetParticipant?.admin === "superadmin") return;
+      if (targetParticipant && targetParticipant.admin !== "admin") return;
 
       await sock.groupParticipantsUpdate(from, [targetJid], "demote");
       clearGroupCache?.();
-
-      const displayNum = targetDigits || targetJid.split("@")[0];
-      let textoDemote = `│✐꒷★ @${displayNum} تمّت إزالة إشرافه.\n`;
-      textoDemote += `> نُفّذ بواسطة @${senderNum || ""}`;
-
-      if (typeof sock.sendButtonMessage === "function") {
-        await sock.sendButtonMessage(
-          from,
-          textoDemote,
-          [
-            {
-              text: "خد رول",
-              id: `${prefix}رول ${displayNum}`,
-            },
-          ],
-          {
-            footer: global.wm || "omvrrr",
-            mentions: [targetJid, sender].filter(Boolean),
-            quoted: msg,
-          }
-        );
-      } else {
-        await sock.sendMessage(
-          from,
-          {
-            text: `${textoDemote}\n> لرفعه أدمن: *${prefix}رول ${displayNum}*`,
-            contextInfo: { mentionedJid: [targetJid, sender].filter(Boolean) },
-          },
-          { quoted: msg }
-        );
-      }
-    } catch (err) {
-      await reply({ text: `❌ خطأ أثناء التنفيذ: ${err?.message || err}` });
-    }
+    } catch (_) {}
   },
 };
