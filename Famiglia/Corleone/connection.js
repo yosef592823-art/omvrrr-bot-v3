@@ -407,7 +407,7 @@ export async function createConnection({
 
   try {
     sock = makeWASocket({
-      browser: Browsers.androidPhone('Chrome'),
+      browser: (typeof Browsers?.androidPhone==='function'?Browsers.androidPhone('Chrome'):['Android','Chrome','120.0.0.0'])('Chrome'),
       version,
       auth: {
         creds: state.creds,
