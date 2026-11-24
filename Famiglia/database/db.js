@@ -212,12 +212,14 @@ function getUser(jid) {
 }
 
 function getGroup(jid) {
-  const row = stmts.getGroup.get(jid);
+  const cleanId = typeof jid === "string" ? jid.trim() : "";
+  if (!cleanId) return { ...GROUP_DEFAULTS };
+  const row = stmts.getGroup.get(cleanId);
   if (!row) {
-    stmts.insertGroup.run(jid, JSON.stringify(GROUP_DEFAULTS));
+    stmts.insertGroup.run(cleanId, JSON.stringify(GROUP_DEFAULTS));
     return { ...GROUP_DEFAULTS };
   }
-  return JSON.parse(row.data);
+  try { return { ...GROUP_DEFAULTS, ...JSON.parse(row.data) }; } catch { return { ...GROUP_DEFAULTS }; }
 }
 
 function getBotSettings(botNum = "") {
