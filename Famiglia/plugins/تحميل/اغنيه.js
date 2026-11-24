@@ -1,7 +1,12 @@
 import axios from "axios";
 import yts from "yt-search";
-import * as ytdlMod from "@distube/ytdl-core";
-const ytdl = ytdlMod?.default || ytdlMod;
+import { createRequire } from "module";
+const require = createRequire(import.meta.url);
+let ytdl = null;
+try {
+  const m = require("@distube/ytdl-core");
+  ytdl = typeof m === "function" ? m : (typeof m?.default === "function" ? m.default : (typeof m?.ytdl === "function" ? m.ytdl : null));
+} catch {}
 
 const ID_RE = /(?:youtu\.be\/|youtube\.com\/(?:watch\?v=|embed\/|shorts\/|live\/|v\/))([\w-]{11})/i;
 const LIMIT_MB = 60;
@@ -121,6 +126,7 @@ async function downloadAudioBuffer(dlUrl) {
 }
 
 async function downloadViaYtdlFallback(ytUrl) {
+  if (typeof ytdl !== "function") throw new Error("مكتبة ytdl غير متاحة كدالة في هذه البيئة");
   const stream = ytdl(ytUrl, {
     filter: "audioonly",
     quality: "highestaudio",
