@@ -12,6 +12,18 @@ function cleanJid(jid = "") {
   return `${userPart}@${domainPart}`;
 }
 
+function extractContextInfo(msg) {
+  const m = msg?.message;
+  if (!m || typeof m !== "object") return null;
+  if (m.extendedTextMessage?.contextInfo) return m.extendedTextMessage.contextInfo;
+  for (const val of Object.values(m)) {
+    if (val && typeof val === "object" && val.contextInfo) {
+      return val.contextInfo;
+    }
+  }
+  return null;
+}
+
 function cleanExpired() {
   const now = Date.now();
   for (const [proposer, data] of pendingProposals) {
@@ -32,14 +44,18 @@ export default {
   category: "المعلومات",
 
   async run(ctx) {
-
-    const { sock, msg, from, sender, reply, resolveLid, groupMeta } = ctx;
+    const { msg, sender: rawSender, reply, resolveLid, groupMeta } = ctx;
     cleanExpired();
 
-    const contextInfo = msg?.message?.extendedTextMessage?.contextInfo;
+    const sender = cleanJid(rawSender || msg?.key?.participantAlt || msg?.key?.participant || "");
+    if (!sender) {
+      return reply({ text: "❌ تعذّر تحديد حسابك." });
+    }
+
+    const contextInfo = extractContextInfo(msg);
 
     let targetJid = null;
-    if (contextInfo?.mentionedJid?.length > 0) {
+    if (Array.isArray(contextInfo?.mentionedJid) && contextInfo.mentionedJid.length > 0) {
       targetJid = contextInfo.mentionedJid[0];
     } else if (contextInfo?.participant) {
       targetJid = contextInfo.participant;
@@ -47,33 +63,43 @@ export default {
 
     if (!targetJid) {
       return reply({
-        text: ( "💍 يجب أن تذكر شخصاً أو تردّ على رسالته لقبول الزواج أو عرضه.\n> مثال » *.زواج @مستخدم* أو ردّ على رسالته بـ *.زواج*"),
+        text: "💍 يجب أن تذكر شخصاً أو تردّ على رسالته لقبول الزواج أو عرضه.\n » *.زواج @مستخدم* أو ردّ على رسالته بـ *.زواج*",
       });
     }
 
-    if (targetJid.endsWith("@lid") || isNaN(targetJid.split("@")[0])) {
-      const found = groupMeta?.participants?.find((p) => p.id === targetJid || p.lid === targetJid);
-      if (found?.id) targetJid = found.id;
+    targetJid = cleanJid(targetJid);
+
+    if (targetJid.endsWith("@lid") || isNaN(Number(targetJid.split("@")[0]))) {
+      const found = groupMeta?.participants?.find(
+        (p) => cleanJid(p.id || "") === targetJid || cleanJid(p.lid || "") === targetJid
+      );
+      if (found?.id) targetJid = cleanJid(found.id);
     }
 
-    if (targetJid.endsWith("@lid")) {
-      targetJid = await resolveLid(targetJid);
+    if (targetJid.endsWith("@lid") && typeof resolveLid === "function") {
+      try {
+        const resolved = await resolveLid(targetJid);
+        if (resolved) targetJid = cleanJid(resolved);
+      } catch {}
     }
 
     const target = cleanJid(targetJid);
+    if (!target) {
+      return reply({ text: "❌ تعذّر تحديد الشخص المستهدف." });
+    }
 
     if (target === sender) {
-      return reply({ text: ( "💀 لا يمكنك الزواج من نفسك.") });
+      return reply({ text: "💀 لا يمكنك الزواج من نفسك." });
     }
 
     const senderPartner = db.getMarriage(sender);
     if (senderPartner) {
-      return reply({ text: ( `❌ أنت متزوج بالفعل من @${senderPartner.split("@")[0]}.`), mentions: [senderPartner] });
+      return reply({ text: `❌ أنت متزوج بالفعل من @${cleanJid(senderPartner).split("@")[0]}. `.trim(), mentions: [senderPartner] });
     }
 
     const targetPartner = db.getMarriage(target);
     if (targetPartner) {
-      return reply({ text: ( `❌ هذا الشخص متزوج بالفعل من @${targetPartner.split("@")[0]}.`), mentions: [targetPartner] });
+      return reply({ text: `❌ هذا الشخص متزوج بالفعل من @${cleanJid(targetPartner).split("@")[0]}. `.trim(), mentions: [targetPartner] });
     }
 
     const reverseProposal = pendingProposals.get(target);
@@ -84,7 +110,7 @@ export default {
       const labelTarget = labelPorGenero(target);
       const labelSender = labelPorGenero(sender);
 
-      const texto = `𓂃 ࣪˖ ⋆.˚ ʚїɞ ⋆ ˚ ༘♡ ⋆｡˚\n¡𝑆𝑒 ℎ𝑎𝑛 𝑐𝑎𝑠𝑎𝑑𝑜! \n𓂃ෆ˚\n\n*ʚଓ ${labelTarget}:*\n *@${target.split("@")[0]} ˃͈◡˂͈*\n\n*ʚଓ ${labelSender}:*\n *@${sender.split("@")[0]} ˃͈◡˂͈*\n\n*𝑑𝑖𝑠𝑓𝑟𝑢𝑡𝑒𝑛 𝑠𝑢 𝑙𝑢𝑛𝑎 𝑑𝑒 𝑚𝑖𝑒𝑙 🍯𖤐⭒๋࣭ ⭑*`;
+      const texto = `𓂃 ࣪˖ ⋆.˚ ʚїɞ ⋆ ˚ ༘♡ ⋆｡˚\n¡𝑆𝑒 ℎ𝑎𝑛 𝑐𝑎𝑠𝑎𝑑𝑜! \n𓂃ෆ˚\n\n*ʚଓ ${labelTarget            }:*\n *@${target.split("@")[0]} ˃͈◡˂͈*\n\n*ʚଓ ${labelSender}:*\n *@${sender.split("@")[0]} ˃͈◡˂͈*\n\n*𝑑𝑖𝑠𝑓𝑟𝑢𝑡𝑒𝑛 𝑠𝑢 𝑙𝑢𝑛𝑎 𝑑𝑒 𝑚𝑖𝑒𝑙 🍯𖤐⭒๋࣭                       ⭑*`;
 
       return reply({ text: texto, mentions: [sender, target] });
     }
@@ -92,7 +118,7 @@ export default {
     pendingProposals.set(sender, { targetJid: target, at: Date.now() });
 
     return reply({
-      text: ( `💌 @${sender.split("@")[0]} تقدّم بطلب زواج لـ @${target.split("@")[0]}.\n> @${target.split("@")[0]}، استخدم *.زواج @${sender.split("@")[0]}* (أو ردّ على هذه الرسالة بـ *.زواج*) للقبول (ينتهي خلال 5 دقائق).`),
+      text: `💌 @${sender.split("@")[0]} تقدّم بطلب زواج لـ @${target.split("@")[0]}.\n> @${target.split("@")[0]}، استخدم *.زواج @${sender.split("@")[0]}* (أو ردّ على هذه الرسالة بـ *.زواج*) للقبول (ينتهي خلال 5 دقائق).`,
       mentions: [sender, target],
     });
   },
