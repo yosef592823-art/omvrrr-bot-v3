@@ -71,7 +71,7 @@ async function isBotAdminIn(sock, groupJid) {
  */
 async function runMods(filterFn, { sock, msg, from, sender, body, isBotAdmin, isAdmin, isOwner, isMod, botLabel, isCmd }) {
   const groupData = db.getGroup(from);
-  const botSettings = db.getBotSettings(numOf(sock.user?.id));
+  const botSettings = db.getBotSettings(numOf(sock?.user?.id || ""));
 
   for (const mod of modules) {
     if (!mod.check || !filterFn(mod)) continue;
@@ -124,7 +124,7 @@ export function registerAntifeatures(sock, botLabel = "MAIN") {
     const statuses = messages.filter((m) => m?.key?.remoteJid === "status@broadcast");
     if (!statuses.length) return;
 
-    const botSettings = db.getBotSettings(numOf(sock.user?.id));
+    const botSettings = db.getBotSettings(numOf(sock?.user?.id || ""));
     const mods = modules.filter((m) => m.global && m.onStatus && (!m.flag || botSettings[m.flag]));
     if (!mods.length) return;
 
