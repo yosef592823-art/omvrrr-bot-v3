@@ -1,29 +1,47 @@
 import axios from "axios";
 import yts from "yt-search";
+import ytdl from "@distube/ytdl-core";
 
 const ID_RE = /(?:youtu\.be\/|youtube\.com\/(?:watch\?v=|embed\/|shorts\/|live\/|v\/))([\w-]{11})/i;
-const LIMIT_MB = 60; // قللناها لـ 60 عشان ميعملش كراش للسيرفر
-const LONG_AUDIO_SECONDS = 1800;
+const LIMIT_MB = 60;
 
-// APIs بديلة ومحدثة
+// APIs بديلة ومحدثة مع دعم صيغ استجابة متعددة
 const AUDIO_APIS = [
   {
     name: "btch",
     url: "https://api.btch.biz/download/ytmp3",
     params: (ytUrl) => ({ url: ytUrl }),
-    extract: (d) => d?.status && d?.data?.url ? { url: d.data.url, title: d.data.title } : null
+    extract: (d) => {
+      const link = d?.data?.url || d?.data?.dl || d?.url;
+      return link ? { url: link, title: d?.data?.title || d?.title } : null;
+    }
   },
   {
     name: "vreden",
     url: "https://api.vreden.my.id/api/ytmp3",
     params: (ytUrl) => ({ url: ytUrl }),
-    extract: (d) => d?.status && d?.result?.download?.url ? { url: d.result.download.url, title: d.result.title } : null
+    extract: (d) => {
+      const link = d?.result?.download?.url || d?.result?.url || d?.url;
+      return link ? { url: link, title: d?.result?.title || d?.title } : null;
+    }
   },
   {
     name: "alyacore",
     url: "https://api.alyacore.xyz/dl/fastytmp3",
     params: (ytUrl) => ({ url: ytUrl, key: "Duarte-zz12" }),
-    extract: (d) => d?.status && (d?.data?.dl || d?.data?.url) ? { url: d.data?.dl || d.data?.url, title: d.data?.title } : null
+    extract: (d) => {
+      const link = d?.data?.dl || d?.data?.url || d?.url;
+      return link ? { url: link, title: d?.data?.title || d?.title } : null;
+    }
+  },
+  {
+    name: "siputzx",
+    url: "https://api.siputzx.my.id/api/d/ytmp3",
+    params: (ytUrl) => ({ url: ytUrl }),
+    extract: (d) => {
+      const link = d?.data?.dl || d?.data?.url || d?.url;
+      return link ? { url: link, title: d?.data?.title || d?.title } : null;
+    }
   }
 ];
 
@@ -74,7 +92,8 @@ async function fetchAudioLink(ytUrl) {
     try {
       const { data } = await axios.get(api.url, {
         params: api.params(ytUrl),
-        timeout: 20000 // قللنا الوقت عشان لو API وقع ميعطلش البوت
+        timeout: 18000,
+        headers: { "User-Agent": "Mozilla/5.0" }
       });
       const parsed = api.extract(data);
       if (parsed?.url) return parsed;
@@ -94,10 +113,40 @@ async function downloadAudioBuffer(dlUrl) {
   });
   const buf = Buffer.from(res.data);
   if (!buf || buf.length < 1024) throw new Error("الملف الصوتي فارغ");
-  
+
   const sizeMb = buf.length / (1024 * 1024);
   if (sizeMb > LIMIT_MB) throw new Error(`حجم المقطع كبير جداً (${sizeMb.toFixed(1)} MB)`);
   return buf;
+}
+
+async function downloadViaYtdlFallback(ytUrl) {
+  const stream = ytdl(ytUrl, {
+    filter: "audioonly",
+    quality: "highestaudio",
+    highWaterMark: 1 << 25
+  });
+
+  const chunks = [];
+  let totalBytes = 0;
+  const maxBytes = LIMIT_MB * 1024 * 1024;
+
+  return await new Promise((resolve, reject) => {
+    stream.on("data", (chunk) => {
+      totalBytes += chunk.length;
+      if (totalBytes > maxBytes) {
+        stream.destroy();
+        reject(new Error(`حجم المقطع كبير جداً (${(totalBytes / (1024 * 1024)).toFixed(1)} MB)`));
+        return;
+      }
+      chunks.push(chunk);
+    });
+    stream.on("end", () => {
+      const buf = Buffer.concat(chunks);
+      if (!buf || buf.length < 1024) reject(new Error("الملف الصوتي فارغ"));
+      else resolve(buf);
+    });
+    stream.on("error", (err) => reject(err));
+  });
 }
 
 export default {
@@ -115,11 +164,18 @@ export default {
       const meta = await resolveVideoMeta(query);
       if (!meta || !meta.url) return await reply({ text: "❌ لم يتم العثور على الأغنية." });
 
-      const audioInfo = await fetchAudioLink(meta.url);
-      if (!audioInfo?.url) return await reply({ text: "⚠️ السيرفرات مشغولة حالياً، جرب تاني بعد شوية." });
+      let audioBuf = null;
+      let finalTitle = meta.title || "song";
 
-      const audioBuf = await downloadAudioBuffer(audioInfo.url);
-      const safeTitle = (audioInfo.title || meta.title || "song").replace(/[\\/:*?"<>|]+/g, "_").slice(0, 50);
+      const audioInfo = await fetchAudioLink(meta.url);
+      if (audioInfo?.url) {
+        finalTitle = audioInfo.title || finalTitle;
+        audioBuf = await downloadAudioBuffer(audioInfo.url);
+      } else {
+        audioBuf = await downloadViaYtdlFallback(meta.url);
+      }
+
+      const safeTitle = finalTitle.replace(/[\\/:*?"<>|]+/g, "_").slice(0, 50);
 
       await sock.sendMessage(from, {
         audio: audioBuf,
