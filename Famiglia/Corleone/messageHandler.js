@@ -1,6 +1,6 @@
 ﻿import config from "./settings.js";
 import { log } from "./logger.js";
-import { getPlugins } from "./pluginLoader.js";
+import { getPlugins, loadPlugins } from "./pluginLoader.js";
 import { db } from "../database/db.js";
 import { runAntifeatures, runAllUsersAntifeatures } from "./مضاد/index.js";
 import { handleCommandXp } from "./xp.js";
@@ -230,7 +230,11 @@ export async function handleMessage(sock, msg, botLabel = "MAIN") {
     const args = parts;
     const text = args.join(" ").trim();
 
-    const plugins = await getPlugins();
+    let plugins = await getPlugins();
+    if (!plugins || (plugins instanceof Map && plugins.size === 0)) {
+      await loadPlugins();
+      plugins = await getPlugins();
+    }
     const plugin = matchPlugin(plugins, cmdName);
     if (!plugin) return;
 

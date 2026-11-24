@@ -1,3 +1,4 @@
+import { loadPlugins, watchPlugins } from "./Famiglia/Corleone/pluginLoader.js";
 import { createConnection } from "./Famiglia/Corleone/connection.js";
 
 process.on("unhandledRejection", (err) => {
@@ -9,6 +10,8 @@ process.on("uncaughtException", (err) => {
 });
 
 async function main() {
+  await loadPlugins();
+  watchPlugins();
   await createConnection({ botLabel: "MAIN" });
 }
 
