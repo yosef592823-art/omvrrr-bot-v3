@@ -9,10 +9,9 @@ function cleanJid(jid = "") {
 
 export default {
   name: ["اطردني", "خرجني", "طلعني"],
-  description: 'يطرد العضو الذي أرسل الأمر من المجموعة',
+  description: 'يطرد العضو الذي أرسل الأمر من المجموعة (بما في ذلك حساب البوت)',
   category: "المجموعات",
   groupOnly: true,
-  botAdmin: true,
 
   async run({ sock, from, msg, sender, groupMeta, clearGroupCache, reply }) {
     const rawSender = sender || msg.key?.participantAlt || msg.key?.participant || "";
@@ -23,21 +22,20 @@ export default {
 
     const participants = groupMeta?.participants || [];
     const match = participants.find((p) => cleanJid(p.id || "") === cleanSender || cleanJid(p.lid || "") === cleanSender);
-    const targetJid = match?.id ? cleanJid(match.id) : cleanSender;
 
     const botJid = cleanJid(sock.user?.id || "");
     const botLid = cleanJid(sock.user?.lid || "");
-    if (targetJid === botJid || (botLid && targetJid === botLid)) {
-      return await reply({ text: "❌ لا يمكنني طرد نفسي بهذا الأمر." });
-    }
+    const isBot = cleanSender === botJid || (botLid && cleanSender === botLid) || (match && (cleanJid(match.id || "") === botJid || (botLid && cleanJid(match.lid || "") === botLid)));
 
-    const kickTarget = match?.id || targetJid;
+    const targets = isBot
+      ? [...new Set([match?.id, match?.lid, sock.user?.id, sock.user?.lid].filter(Boolean))]
+      : [match?.id || cleanSender];
 
     try {
-      await sock.groupParticipantsUpdate(from, [kickTarget], "remove");
+      await sock.groupParticipantsUpdate(from, targets, "remove");
       if (typeof clearGroupCache === "function") clearGroupCache();
     } catch {
-      await reply({ text: "❌ تعذّر طردك (قد تكون منشئ المجموعة أو مشرفاً يرفض واتساب إزالته)." });
+      await reply({ text: "❌ تعذّر طردك (قد تكون منشئ المجموعة أو واتساب رفض العملية)." });
     }
   },
 };
