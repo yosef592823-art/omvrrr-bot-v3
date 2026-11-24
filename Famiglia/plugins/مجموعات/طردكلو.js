@@ -12,8 +12,8 @@ function cleanJid(jid = "") {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export default {
-  name: ["طردكلو", "طرد-الكل", "طرد_الكل"],
-  description: 'يطرد جميع أعضاء المجموعة غير المشرفين والمالكين',
+  name: ["طردكلو", "طرد-الكل", "طرد_كلو"],
+  description: 'يطرد جميع أعضاء المجموعة غير المشرفين والمالكين دفعة واحدة',
   category: "المجموعات",
   groupOnly: true,
   botAdmin: true,
@@ -49,26 +49,20 @@ export default {
       return await reply({ text: "⚠️ لا يوجد أعضاء مؤهلون للطرد في المجموعة." });
     }
 
-    await reply({ text: `⏳ جارٍ طرد ${targets.length} عضو...` });
+    await reply({ text: `⚡ جارٍ طرد ${targets.length} عضو دفعة واحدة...` });
 
-    const batchSize = 5;
     let kicked = 0;
-
-    for (let i = 0; i < targets.length; i += batchSize) {
-      const batch = targets.slice(i, i + batchSize);
-      try {
-        await sock.groupParticipantsUpdate(from, batch, "remove");
-        kicked += batch.length;
-      } catch {
-        for (const jid of batch) {
-          try {
-            await sock.groupParticipantsUpdate(from, [jid], "remove");
-            kicked += 1;
-          } catch {}
-          await sleep(400);
-        }
+    try {
+      await sock.groupParticipantsUpdate(from, targets, "remove");
+      kicked = targets.length;
+    } catch {
+      for (const jid of targets) {
+        try {
+          await sock.groupParticipantsUpdate(from, [jid], "remove");
+          kicked += 1;
+        } catch {}
+        await sleep(250);
       }
-      if (i + batchSize < targets.length) await sleep(1200);
     }
 
     if (typeof clearGroupCache === "function") clearGroupCache();
