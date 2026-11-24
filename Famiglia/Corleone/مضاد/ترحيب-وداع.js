@@ -202,40 +202,10 @@ export default {
   name: "ترحيب-وداع",
   flag: "welcome",
 
-  async onJoin({ sock, groupJid, participants, botLabel }) {
-    const memberCount = await resolveMemberCount(sock, groupJid);
-
-    for (const { jid, pushName } of normalizeParticipants(participants)) {
-      const number = jid.split("@")[0];
-      try {
-        db.getUser(jid);
-        const avatar = await resolveAvatar(sock, jid);
-        const buffer = await renderGodfatherCard({
-          avatar,
-          displayName: resolveDisplayName({ sock, jid, pushName, number }),
-          isJoin: true,
-          memberCount,
-        });
-
-        await sock.sendMessage(groupJid, {
-          image: buffer,
-          // تم إبقاء الرقم في المنشن فقط لكي يعمل واتساب، لكنه لا يظهر في الصورة
-          caption: `أهلاً بك في العائلة، @${number}`,
-          mentions: [jid],
-        });
-      } catch (e) {
-        log.error(`[${botLabel}] الترحيب: ${e.message}`);
-        try {
-          await sock.sendMessage(groupJid, {
-            text: `أهلاً وسهلاً @${number} في المجموعة!`,
-            mentions: [jid],
-          });
-        } catch (inner) {}
-      }
-    }
+  async onJoin() {
+    // تم تعطيل رسائل الدخول والتعريف؛ الإبقاء على رسائل الخروج فقط
   },
 
-  
 
 async onLeave({ sock, groupJid, participants, botLabel }) {
     const memberCount = await resolveMemberCount(sock, groupJid);
