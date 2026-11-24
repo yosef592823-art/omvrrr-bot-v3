@@ -1,6 +1,7 @@
 import axios from "axios";
 import yts from "yt-search";
-import ytdl from "@distube/ytdl-core";
+import * as ytdlMod from "@distube/ytdl-core";
+const ytdl = ytdlMod?.default || ytdlMod;
 
 const ID_RE = /(?:youtu\.be\/|youtube\.com\/(?:watch\?v=|embed\/|shorts\/|live\/|v\/))([\w-]{11})/i;
 const LIMIT_MB = 60;
