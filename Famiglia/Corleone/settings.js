@@ -57,7 +57,7 @@ const config = {
   // (لا تُقرأ، لا تُعالَج، لا تُخزَّن، ولا يأتي عليها أي رد).
   groupsOnly: false,
 
-  readMessages: true,
+  readMessages: false,
   autoReconnect: true,
   maxReconnectAttempts: 10,
   reconnectDelay: 5000,
