@@ -133,18 +133,6 @@ export default {
       log.warn(`[${botLabel}] مضاد الإغراق: البوت ليس مشرفاً في ${groupJid} — تعذّر الإغلاق/الطرد`);
     }
 
-    // 3) تحذير عاجل في المجموعة مع ذكر المهاجم (منشن للرقم، رابط للاسم).
-    const warnText =
-      `⚠️ تم اكتشاف هجوم إغراق! تم إغلاق المجموعة` +
-      (ref.text ? ` وطرد المهاجم ${ref.text}` : ` وطرد المهاجم`) +
-      `. يرجى مراجعة المشرفين.`;
-    try {
-      await sock.sendMessage(groupJid, {
-        text: warnText,
-        ...(ref.mentions.length ? { mentions: ref.mentions } : {}),
-      });
-    } catch (e) {
-      log.error(`مضاد الإغراق: تعذّر إرسال التحذير (${e.message})`);
-    }
+    // تحذير المجموعة معطّل بناءً على طلب المستخدم
   },
 };
