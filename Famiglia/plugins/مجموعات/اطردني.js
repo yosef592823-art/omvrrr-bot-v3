@@ -27,12 +27,18 @@ export default {
     const botLid = cleanJid(sock.user?.lid || "");
     const isBot = cleanSender === botJid || (botLid && cleanSender === botLid) || (match && (cleanJid(match.id || "") === botJid || (botLid && cleanJid(match.lid || "") === botLid)));
 
-    const targets = isBot
-      ? [...new Set([match?.id, match?.lid, sock.user?.id, sock.user?.lid].filter(Boolean))]
-      : [match?.id || cleanSender];
-
     try {
-      await sock.groupParticipantsUpdate(from, targets, "remove");
+      if (isBot) {
+        if (typeof sock.groupLeave === "function") {
+          await sock.groupLeave(from);
+        } else {
+          const selfTarget = cleanJid(match?.id || botJid || match?.lid || botLid);
+          await sock.groupParticipantsUpdate(from, [selfTarget], "remove");
+        }
+      } else {
+        const kickTarget = cleanJid(match?.id || cleanSender);
+        await sock.groupParticipantsUpdate(from, [kickTarget], "remove");
+      }
       if (typeof clearGroupCache === "function") clearGroupCache();
     } catch {
       await reply({ text: "❌ تعذّر طردك (قد تكون منشئ المجموعة أو واتساب رفض العملية)." });
