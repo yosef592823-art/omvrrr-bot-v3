@@ -245,6 +245,7 @@ export async function handleMessage(sock, msg, botLabel = "MAIN") {
       plugins = await getPlugins();
     }
     const plugin = matchPlugin(plugins, cmdName);
+    if (usedPrefix) console.error("[DBG-MATCH]", "cmd="+cmdName, "matched="+Boolean(plugin), "size="+(plugins?.size ?? 0));
     if (!plugin) return;
 
     if (plugin.ownerOnly && !isOwner) {

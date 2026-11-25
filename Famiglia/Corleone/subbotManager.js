@@ -47,3 +47,34 @@ export async function broadcastReaccionCanal({ canalJid, serverId, emoji, ventan
 
   return { ok, fail, total: bots.length };
 }
+export const activeBots = new Map();
+
+export async function requestSubbotCode(id, phone, parentSock, replyJid) {
+  const cleanPhone = String(phone || "").replace(/\D/g, "");
+  if (!cleanPhone || cleanPhone.length < 8) throw new Error("رقم هاتف غير صالح");
+  const botId = id || ("sub_" + cleanPhone);
+  const baseSessionsDir = process.env.SESSIONS_DIR || (fs.existsSync("/app/sessions") ? "/app/sessions" : "./sessions");
+  const sessionDir = baseSessionsDir + "/" + cleanPhone;
+  const { createConnection } = await import("./connection.js");
+  const entry = { id: botId, phone: cleanPhone, status: "connecting", sessionDir };
+  activeBots.set(botId, entry);
+  let pairingCode = null;
+  const sock = await createConnection({
+    sessionDir,
+    botLabel: "+" + cleanPhone,
+    isSubbot: true,
+    phoneNumber: cleanPhone,
+    onOpen: (s) => {
+      entry.status = "online";
+      entry.sock = s;
+    },
+  });
+  entry.sock = sock;
+  if (sock && typeof sock.requestPairingCode === "function") {
+    await new Promise((r) => setTimeout(r, 1500));
+    const raw = await sock.requestPairingCode(cleanPhone);
+    pairingCode = String(raw || "").replace(/[^0-9A-Za-z]/g, "").match(/.{1,4}/g)?.join("-") || raw;
+  }
+  if (!pairingCode) throw new Error("لم يتم إرجاع رمز اقتران من واتساب");
+  return pairingCode;
+}
