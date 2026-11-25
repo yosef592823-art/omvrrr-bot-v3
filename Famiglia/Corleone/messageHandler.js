@@ -270,7 +270,7 @@ export async function handleMessage(sock, msg, botLabel = "MAIN") {
     }
 
     const liveSock = getLiveSock?.(botLabel);
-    const activeSock = typeof liveSock?.sendMessage === "function" ? liveSock : sock;
+    const activeSock = (typeof liveSock?.sendMessage === "function" && liveSock.isOpen !== false) ? liveSock : sock;
 
     const reply = async (content, quotedMsg = msg) => {
       const payload = typeof content === "string" ? { text: content } : content;
@@ -319,6 +319,12 @@ export async function handleMessage(sock, msg, botLabel = "MAIN") {
       }
     } catch {}
   } catch (err) {
-    log.error(`[${botLabel}] خطأ في handleMessage: ${err?.message || err}`, "messageHandler.js", err?.stack);
+    const errMsg = String(err?.message || err || "");
+    log.error(`[${botLabel}] خطأ في handleMessage: ${errMsg}`, "messageHandler.js", err?.stack);
+    if (/forbidden/i.test(errMsg) && from && typeof sock?.sendMessage === "function") {
+      try {
+        await sock.sendMessage(from, { text: "⚠️ تعذّر تنفيذ الأمر (forbidden): قد يفتقر البوت لصلاحية الإشراف أو يكون الإجراء مرفوضاً في هذه المحادثة." }, msg?.key ? { quoted: msg } : {});
+      } catch {}
+    }
   }
 }
