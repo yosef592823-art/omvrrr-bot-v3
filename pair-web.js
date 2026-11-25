@@ -49,17 +49,6 @@ function getStatusCode(lastDisconnect) {
   );
 }
 
-function resetMainSessionDir() {
-  mainBotHandedOff = false;
-  mainBotStarted = false;
-  latestQrDataUrl = null;
-  latestPairingCode = null;
-  try {
-    fs.rmSync(MAIN_AUTH_DIR, { recursive: true, force: true });
-  } catch (_) {}
-  fs.mkdirSync(MAIN_AUTH_DIR, { recursive: true });
-}
-
 function listSavedNumbers() {
   const numbers = [];
   try {
@@ -596,24 +585,9 @@ const htmlPage = `<!doctype html>
       font-weight: bold;
       font-size: 12.5px;
       cursor: pointer;
-      margin-bottom: 6px;
     }
     .btn:hover {
       background: #b91c1c;
-    }
-    .btn-main {
-      width: 100%;
-      padding: 7px;
-      border: 1px solid rgba(254, 202, 202, 0.35);
-      border-radius: 8px;
-      background: rgba(69, 10, 10, 0.85);
-      color: #fecaca;
-      font-weight: bold;
-      font-size: 11.5px;
-      cursor: pointer;
-    }
-    .btn-main:hover {
-      background: #991b1b;
     }
     .code-box {
       margin-top: 7px;
@@ -654,7 +628,6 @@ const htmlPage = `<!doctype html>
     <div class="box" id="codePanel">
       <input id="phone" type="text" placeholder="رقم الهاتف: 201012345678" />
       <button type="button" class="btn" id="btn" onclick="requestCode()">طلب كود الربط</button>
-      <button type="button" class="btn-main" id="btnMain" onclick="requestMainCode()">ربط كرقم أساسي جديد</button>
       <div class="code-box" id="codeBox"></div>
     </div>
     <div class="box" id="qrPanel" style="display:none">
@@ -695,26 +668,6 @@ const htmlPage = `<!doctype html>
       } finally {
         btn.disabled = false;
         btn.innerText = "طلب كود الربط";
-      }
-    }
-    async function requestMainCode() {
-      const raw = document.getElementById("phone").value.replace(/[^0-9]/g, "");
-      if (raw.length < 7) return alert("اكتب رقم هاتف صحيح مع كود الدولة");
-      const btn = document.getElementById("btnMain");
-      btn.disabled = true;
-      btn.innerText = "جاري تجهيز الأساسي...";
-      try {
-        const r = await fetch("/api/pair-main", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ phone: raw }),
-        });
-        const d = await r.json();
-        if (!r.ok) alert(d.error || "تعذر إنشاء الكود");
-        await refreshState();
-      } finally {
-        btn.disabled = false;
-        btn.innerText = "ربط كرقم أساسي جديد";
       }
     }
     async function refreshState() {
@@ -779,38 +732,6 @@ const server = http.createServer((req, res) => {
         res.writeHead(500, { "Content-Type": "application/json; charset=utf-8" });
         res.end(JSON.stringify({ error: e.message }));
       });
-    return;
-  }
-  if (req.method === "POST" && req.url === "/api/pair-main") {
-    let body = "";
-    req.on("data", (ch) => (body += ch));
-    req.on("end", async () => {
-      try {
-        const clean = sanitizePhone(JSON.parse(body || "{}").phone);
-        if (clean.length < 7) {
-          res.writeHead(400, { "Content-Type": "application/json; charset=utf-8" });
-          return res.end(JSON.stringify({ error: "رقم غير صالح" }));
-        }
-        await closePairingSocket();
-        resetMainSessionDir();
-        activePhone = null;
-        await initSocket();
-        await waitForSocketReady(sock, 8000);
-        await new Promise((r) => setTimeout(r, 1200));
-        if (!sock || typeof sock.requestPairingCode !== "function") {
-          throw new Error("تعذر تهيئة جلسة الرقم الأساسي");
-        }
-        const rawCode = await sock.requestPairingCode(clean);
-        const formattedCode = formatPairingCode(rawCode);
-        latestPairingCode = formattedCode;
-        statusText = "كود";
-        res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
-        return res.end(JSON.stringify({ ok: true, code: formattedCode, main: true }));
-      } catch (e) {
-        res.writeHead(500, { "Content-Type": "application/json; charset=utf-8" });
-        return res.end(JSON.stringify({ error: e.message }));
-      }
-    });
     return;
   }
   if (req.method === "POST" && req.url === "/api/pair") {
