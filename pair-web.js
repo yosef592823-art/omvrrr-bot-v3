@@ -25,6 +25,7 @@ let statusText = "جاري تهيئة الاتصال...";
 let mainBotStarted = false;
 let mainBotHandedOff = false;
 
+let extraQrSession = null;
 const extraSessions = new Map();
 const extraBotProcesses = new Map();
 
@@ -96,6 +97,90 @@ function spawnBotForSession(sessionId, sessionDir) {
   extraBotProcesses.set(sessionId, ch);
   ch.on("exit", () => {
     extraBotProcesses.delete(sessionId);
+  });
+}
+
+async function startExtraQrSession() {
+  if (extraQrSession?.sock) {
+    try {
+      if (typeof extraQrSession.sock.end === "function") extraQrSession.sock.end(undefined);
+    } catch (_) {}
+  }
+
+  const tempId = `qr_${Date.now()}`;
+  const dir = path.join(BASE_SESSIONS_DIR, tempId);
+  fs.mkdirSync(dir, { recursive: true });
+
+  const qrState = {
+    id: tempId,
+    dir,
+    sock: null,
+    qr: null,
+    status: "جاري توليد باركود لحساب إضافي...",
+  };
+  extraQrSession = qrState;
+
+  const { state, saveCreds } = await useMultiFileAuthState(dir);
+  const { version } = await fetchLatestBaileysVersion();
+
+  const qrSock = makeWASocket({
+    version,
+    auth: state,
+    printQRInTerminal: false,
+    browser: Browsers.ubuntu("Chrome"),
+    markOnlineOnConnect: false,
+    syncFullHistory: false,
+  });
+
+  qrState.sock = qrSock;
+  qrSock.ev.on("creds.update", saveCreds);
+
+  qrSock.ev.on("connection.update", async ({ connection, lastDisconnect, qr }) => {
+    if (extraQrSession !== qrState) return;
+
+    if (qr) {
+      qrState.qr = await QRCode.toDataURL(qr);
+      qrState.status = "امسح الباركود لربط الحساب الإضافي";
+    }
+
+    if (connection === "open") {
+      qrState.qr = null;
+      qrState.status = "تم ربط الحساب الإضافي بالباركود";
+      try {
+        await saveCreds();
+      } catch (_) {}
+      const meNum = String(qrSock.user?.id || "").split(":")[0].split("@")[0];
+      const finalId = meNum && /^\d{7,}$/.test(meNum) ? meNum : tempId;
+      const finalDir = path.join(BASE_SESSIONS_DIR, finalId);
+      try {
+        if (typeof qrSock.end === "function") qrSock.end(undefined);
+      } catch (_) {}
+      try {
+        if (finalId !== tempId && fs.existsSync(dir)) {
+          fs.cpSync(dir, finalDir, { recursive: true });
+          fs.rmSync(dir, { recursive: true, force: true });
+        }
+      } catch (_) {}
+      extraQrSession = null;
+      setTimeout(() => {
+        spawnBotForSession(finalId, finalDir);
+      }, 1500);
+    }
+
+    if (connection === "close") {
+      const code = lastDisconnect?.error?.output?.statusCode;
+      const loggedOut = code === DisconnectReason.loggedOut;
+      if (loggedOut) {
+        try {
+          fs.rmSync(dir, { recursive: true, force: true });
+        } catch (_) {}
+        extraQrSession = null;
+      } else if (qrState.qr) {
+        setTimeout(() => {
+          if (extraQrSession === qrState) startExtraQrSession().catch(() => {});
+        }, 2500);
+      }
+    }
   });
 }
 
@@ -426,7 +511,7 @@ const htmlPage = `<!doctype html>
     .qr-hint {
       font-size: 12px;
       color: #fecaca;
-      padding: 12px 4px;
+      padding: 10px 4px;
     }
     img.qr {
       width: 140px;
@@ -435,7 +520,7 @@ const htmlPage = `<!doctype html>
       background: #fff;
       padding: 5px;
       display: none;
-      margin: 0 auto;
+      margin: 0 auto 8px;
     }
   </style>
 </head>
@@ -453,8 +538,9 @@ const htmlPage = `<!doctype html>
       <div class="code-box" id="codeBox"></div>
     </div>
     <div class="box" id="qrPanel" style="display:none">
-      <div class="qr-hint" id="qrHint">بانتظار توليد الباركود...</div>
+      <div class="qr-hint" id="qrHint">اضغط لتوليد باركود حساب إضافي</div>
       <img class="qr" id="qrImg" alt="QR Code" />
+      <button type="button" class="btn" id="qrBtn" onclick="requestQr()">توليد باركود</button>
     </div>
   </div>
   <script>
@@ -484,6 +570,20 @@ const htmlPage = `<!doctype html>
       } finally {
         btn.disabled = false;
         btn.innerText = "طلب كود الربط";
+      }
+    }
+    async function requestQr() {
+      const btn = document.getElementById("qrBtn");
+      btn.disabled = true;
+      btn.innerText = "جاري التوليد...";
+      try {
+        const r = await fetch("/api/qr", { method: "POST" });
+        const d = await r.json();
+        if (!r.ok) alert(d.error || "تعذر توليد الباركود");
+        await refreshState();
+      } finally {
+        btn.disabled = false;
+        btn.innerText = "توليد باركود";
       }
     }
     async function refreshState() {
@@ -531,12 +631,24 @@ const server = http.createServer((req, res) => {
     res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
     return res.end(
       JSON.stringify({
-        status: activeExtra?.status || statusText,
-        qr: activeExtra?.qr || latestQrDataUrl,
+        status: extraQrSession?.status || activeExtra?.status || statusText,
+        qr: extraQrSession?.qr || activeExtra?.qr || latestQrDataUrl,
         pairingCode: activeExtra?.pairingCode || latestPairingCode,
         sessions: listSavedNumbers(),
       })
     );
+  }
+  if (req.method === "POST" && req.url === "/api/qr") {
+    startExtraQrSession()
+      .then(() => {
+        res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+        res.end(JSON.stringify({ ok: true }));
+      })
+      .catch((e) => {
+        res.writeHead(500, { "Content-Type": "application/json; charset=utf-8" });
+        res.end(JSON.stringify({ error: e.message }));
+      });
+    return;
   }
   if (req.method === "POST" && req.url === "/api/pair") {
     let body = "";
