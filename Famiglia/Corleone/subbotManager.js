@@ -66,7 +66,10 @@ export async function requestSubbotCode(id, phone, parentSock, replyJid) {
   const botId = id || ("sub_" + cleanPhone);
   const baseSessionsDir = process.env.SESSIONS_DIR || (fs.existsSync("/app/sessions") ? "/app/sessions" : "./sessions");
   const sessionDir = baseSessionsDir + "/" + cleanPhone;
-  const { createConnection } = await import("./connection.js");
+  const { createConnection, clearSocketFiles } = await import("./connection.js");
+  if (typeof clearSocketFiles === "function") {
+    try { await clearSocketFiles(sessionDir); } catch (_) {}
+  }
   const entry = { id: botId, phone: cleanPhone, status: "connecting", sessionDir };
   activeBots.set(botId, entry);
   let pairingCode = null;
@@ -82,7 +85,7 @@ export async function requestSubbotCode(id, phone, parentSock, replyJid) {
   });
   entry.sock = sock;
   if (sock && typeof sock.requestPairingCode === "function") {
-    await new Promise((r) => setTimeout(r, 1500));
+    await new Promise((r) => setTimeout(r, 3000));
     const raw = await sock.requestPairingCode(cleanPhone);
     pairingCode = String(raw || "").replace(/[^0-9A-Za-z]/g, "").match(/.{1,4}/g)?.join("-") || raw;
   }
