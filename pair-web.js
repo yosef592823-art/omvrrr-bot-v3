@@ -21,7 +21,7 @@ let socketConnected = false;
 let latestQrDataUrl = null;
 let latestPairingCode = null;
 let activePhone = null;
-let statusText = "جاهز لطلب كود الربط";
+let statusText = "كود";
 let mainBotStarted = false;
 let mainBotHandedOff = false;
 
@@ -74,7 +74,7 @@ function spawnBotForSession(sessionId, sessionDir) {
     if (mainBotStarted) return;
     mainBotStarted = true;
     mainBotHandedOff = true;
-    statusText = "تم الربط! جاري تشغيل البوت...";
+    statusText = "كود";
     const ch = spawn(process.execPath, ["index.js"], {
       stdio: "inherit",
       env: {
@@ -84,9 +84,9 @@ function spawnBotForSession(sessionId, sessionDir) {
       },
       cwd: process.cwd(),
     });
-    ch.on("exit", (code) => {
+    ch.on("exit", () => {
       mainBotStarted = false;
-      statusText = `توقف البوت (${code})`;
+      statusText = "كود";
     });
     return;
   }
@@ -124,7 +124,7 @@ async function startExtraQrSession() {
     dir,
     sock: null,
     qr: null,
-    status: "جاري توليد الباركود...",
+    status: "باركود",
   };
   extraQrSession = qrState;
 
@@ -148,12 +148,12 @@ async function startExtraQrSession() {
 
     if (qr) {
       qrState.qr = await QRCode.toDataURL(qr);
-      qrState.status = "جاهز لمسح الباركود";
+      qrState.status = "باركود";
     }
 
     if (connection === "open") {
       qrState.qr = null;
-      qrState.status = "تم الربط! جاري تشغيل البوت...";
+      qrState.status = "باركود";
       try {
         await saveCreds();
       } catch (_) {}
@@ -192,7 +192,32 @@ async function startExtraQrSession() {
   });
 }
 
-async function startExtraNumberSession(phone) {
+function waitForSocketReady(targetSock, timeoutMs = 8000) {
+  return new Promise((resolve) => {
+    if (!targetSock) return resolve(false);
+    if (targetSock.ws?.readyState === 1) return resolve(true);
+
+    let done = false;
+    const finish = (val) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      targetSock.ev?.off?.("connection.update", onUpdate);
+      resolve(val);
+    };
+
+    const onUpdate = ({ connection }) => {
+      if (targetSock.ws?.readyState === 1 || connection === "connecting" || connection === "open") {
+        setTimeout(() => finish(true), 800);
+      }
+    };
+
+    const timer = setTimeout(() => finish(targetSock.ws?.readyState === 1), timeoutMs);
+    targetSock.ev?.on?.("connection.update", onUpdate);
+  });
+}
+
+async function startExtraNumberSession(phone, _retry = 0) {
   const clean = sanitizePhone(phone);
   if (clean.length < 7) {
     throw new Error("رقم غير صالح");
@@ -216,13 +241,15 @@ async function startExtraNumberSession(phone) {
     qr: null,
     pairingCode: null,
     waitingPairingInput: false,
-    status: "جاري إنشاء كود الربط...",
+    status: "كود",
   };
   extraSessions.set(clean, entry);
   activePhone = clean;
 
   const { state, saveCreds } = await useMultiFileAuthState(dir);
   const { version } = await fetchLatestBaileysVersion();
+
+  let socketClosedEarly = false;
 
   const extraSock = makeWASocket({
     version,
@@ -240,14 +267,14 @@ async function startExtraNumberSession(phone) {
     if (connection === "connecting") {
       entry.connected = true;
       if (!entry.pairingCode) {
-        entry.status = "جاهز لطلب كود الربط";
+        entry.status = "كود";
       }
     }
     if (qr) {
       entry.connected = true;
       entry.qr = await QRCode.toDataURL(qr);
       if (!entry.pairingCode) {
-        entry.status = "جاهز لمسح الباركود";
+        entry.status = "باركود";
       }
     }
     if (connection === "open") {
@@ -255,7 +282,7 @@ async function startExtraNumberSession(phone) {
       entry.waitingPairingInput = false;
       entry.qr = null;
       entry.pairingCode = null;
-      entry.status = "تم الربط! جاري تشغيل البوت...";
+      entry.status = "كود";
       try {
         await saveCreds();
       } catch (_) {}
@@ -268,40 +295,61 @@ async function startExtraNumberSession(phone) {
     }
     if (connection === "close") {
       entry.connected = false;
+      socketClosedEarly = !entry.pairingCode;
       const code = lastDisconnect?.error?.output?.statusCode;
       const loggedOut = code === DisconnectReason.loggedOut;
       if (loggedOut) {
         entry.waitingPairingInput = false;
-        entry.status = "تم تسجيل الخروج";
+        entry.status = "كود";
         return;
       }
       if (entry.waitingPairingInput) {
-        entry.status = `أدخل الكود ${entry.pairingCode} في واتساب الآن`;
+        entry.status = "كود";
         return;
       }
-      entry.status = "جاري الاتصال...";
-      setTimeout(() => {
-        startExtraNumberSession(clean).catch(() => {});
-      }, 3000);
+      entry.status = "كود";
     }
   });
 
-  await new Promise((r) => setTimeout(r, 3500));
+  await waitForSocketReady(extraSock, 8000);
+  await new Promise((r) => setTimeout(r, 1200));
+
   if (typeof extraSock.requestPairingCode === "function") {
     for (let attempt = 1; attempt <= 3; attempt++) {
       try {
+        if (socketClosedEarly && attempt < 3) {
+          throw new Error("Connection Closed");
+        }
         const rawCode = await extraSock.requestPairingCode(clean);
         const formattedCode = formatPairingCode(rawCode);
         if (!formattedCode) throw new Error("لم يتم إرجاع كود صحيح");
         entry.pairingCode = formattedCode;
         entry.waitingPairingInput = true;
-        entry.status = `أدخل الكود ${formattedCode} في واتساب`;
+        entry.status = "كود";
         latestPairingCode = formattedCode;
-        statusText = `أدخل الكود ${formattedCode} في واتساب`;
+        statusText = "كود";
         return formattedCode;
       } catch (err) {
-        if (attempt === 3) throw err;
-        await new Promise((r) => setTimeout(r, 2000));
+        const msg = String(err?.message || "");
+        if (attempt < 3) {
+          await new Promise((r) => setTimeout(r, 1500));
+          if (msg.includes("Connection Closed") || socketClosedEarly) {
+            try {
+              if (typeof extraSock.end === "function") extraSock.end(undefined);
+            } catch (_) {}
+            if (_retry < 2) {
+              return startExtraNumberSession(clean, _retry + 1);
+            }
+          }
+          continue;
+        }
+        if (_retry < 2 && msg.includes("Connection Closed")) {
+          try {
+            if (typeof extraSock.end === "function") extraSock.end(undefined);
+          } catch (_) {}
+          return startExtraNumberSession(clean, _retry + 1);
+        }
+        throw err;
       }
     }
   }
@@ -365,21 +413,21 @@ async function initSocket() {
 
       if (connection === "connecting") {
         socketConnected = true;
-        statusText = "جاهز لطلب كود الربط";
+        statusText = "كود";
       }
 
       if (qr) {
         socketConnected = true;
         latestQrDataUrl = await QRCode.toDataURL(qr);
         if (!latestPairingCode) {
-          statusText = "جاهز للربط بالكود أو الباركود";
+          statusText = "باركود";
         }
       }
 
       if (connection === "open") {
         latestQrDataUrl = null;
         latestPairingCode = null;
-        statusText = "جاهز لطلب كود الربط";
+        statusText = "كود";
         try {
           await saveCreds();
         } catch (_) {}
@@ -395,7 +443,7 @@ async function initSocket() {
         if (mainBotHandedOff) return;
         const statusCode = lastDisconnect?.error?.output?.statusCode;
         const loggedOut = statusCode === DisconnectReason.loggedOut;
-        statusText = loggedOut ? "تم تسجيل الخروج" : "جاري الاتصال...";
+        statusText = "كود";
         if (!loggedOut) {
           setTimeout(initSocket, 2500);
         }
@@ -404,7 +452,7 @@ async function initSocket() {
   } catch (e) {
     socketConnected = false;
     if (mainBotHandedOff) return;
-    statusText = `خطأ: ${e.message}`;
+    statusText = "كود";
     setTimeout(initSocket, 4000);
   }
 }
@@ -541,7 +589,7 @@ const htmlPage = `<!doctype html>
 <body>
   <div class="card">
     <h2>3MUVRR BOT</h2>
-    <div class="status" id="status">جاري التحميل...</div>
+    <div class="status" id="status">كود</div>
     <div class="tabs">
       <button type="button" class="tab active" id="tabCode" onclick="setMode('code')">طلب كود الربط</button>
       <button type="button" class="tab" id="tabQr" onclick="setMode('qr')">الباركود</button>
@@ -552,7 +600,7 @@ const htmlPage = `<!doctype html>
       <div class="code-box" id="codeBox"></div>
     </div>
     <div class="box" id="qrPanel" style="display:none">
-      <div class="qr-hint" id="qrHint">بانتظار توليد الباركود...</div>
+      <div class="qr-hint" id="qrHint">باركود</div>
       <img class="qr" id="qrImg" alt="QR Code" />
     </div>
   </div>
@@ -565,6 +613,7 @@ const htmlPage = `<!doctype html>
       document.getElementById("tabQr").classList.toggle("active", m === "qr");
       document.getElementById("codePanel").style.display = m === "code" ? "block" : "none";
       document.getElementById("qrPanel").style.display = m === "qr" ? "block" : "none";
+      document.getElementById("status").innerText = m === "qr" ? "باركود" : "كود";
       if (m === "qr" && !qrRequestedOnce) {
         qrRequestedOnce = true;
         fetch("/api/qr", { method: "POST" }).catch(() => {});
@@ -594,7 +643,7 @@ const htmlPage = `<!doctype html>
       try {
         const r = await fetch("/api/state");
         const d = await r.json();
-        document.getElementById("status").innerText = d.status;
+        document.getElementById("status").innerText = mode === "qr" ? "باركود" : "كود";
         const cb = document.getElementById("codeBox");
         if (d.pairingCode) {
           cb.style.display = "block";
@@ -675,7 +724,7 @@ const server = http.createServer((req, res) => {
           const formattedCode = formatPairingCode(rawCode);
           latestPairingCode = formattedCode;
           activePhone = null;
-          statusText = `أدخل الكود ${formattedCode} في واتساب`;
+          statusText = "كود";
           res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
           return res.end(JSON.stringify({ ok: true, code: formattedCode }));
         }
