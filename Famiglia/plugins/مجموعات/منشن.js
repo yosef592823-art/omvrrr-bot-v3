@@ -1,6 +1,19 @@
+function shuffleArray(list) {
+  const arr = [...list];
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+
+function toMentionTag(jid = "") {
+  return String(jid).split("@")[0].split(":")[0];
+}
+
 export default {
   name: ["ساكتين ليه", "ساكتين", "منشن"],
-  description: "منشن لكل أعضاء المجموعة",
+  description: "منشن لكل أعضاء المجموعة بترتيب عشوائي",
   category: "المجموعات",
   ownerOnly: false,
 
@@ -34,7 +47,11 @@ export default {
           const digits = p.phoneNumber.replace(/[^0-9]/g, "");
           if (digits.length >= 7) jidSet.add(`${digits}@s.whatsapp.net`);
         }
-        if (typeof rawId === "string" && rawId.endsWith("@lid") && typeof sock.signalRepository?.lidMapping?.getPNForLID === "function") {
+        if (
+          typeof rawId === "string" &&
+          rawId.endsWith("@lid") &&
+          typeof sock.signalRepository?.lidMapping?.getPNForLID === "function"
+        ) {
           try {
             const pn = await sock.signalRepository.lidMapping.getPNForLID(rawId);
             if (pn) {
@@ -45,7 +62,7 @@ export default {
         }
       }
 
-      const uniqueJids = [...jidSet];
+      const uniqueJids = shuffleArray([...jidSet]);
       if (!uniqueJids.length) {
         await react("❌");
         return await reply({ text: "❌ لا يوجد أعضاء للمنشن" });
@@ -57,10 +74,23 @@ export default {
         "";
 
       const effectiveArgs = normalized.startsWith("ساكتين ليه") ? args.slice(1) : args;
-      const textToSend = effectiveArgs.join(" ").trim() || quotedText.trim() || "\u2800";
+      const customNote = effectiveArgs.join(" ").trim() || quotedText.trim();
+
+      const hearts = ["❤️", "🤍", "🩷", "🩵", "💜", "✨"];
+      const listLines = uniqueJids.map((jid, idx) => {
+        const tag = toMentionTag(jid);
+        const heart = hearts[idx % hearts.length];
+        return `${idx + 1} • @${tag} ${heart}`;
+      });
+
+      const header = customNote
+        ? `📢 *منشن المجموعة* 💖\n💌 *الرسالة:* ${customNote}\n\n`
+        : `📢 *منشن المجموعة* 💖\n\n`;
+
+      const finalText = `${header}${listLines.join("\n")}\n\n🤍 *عدد الأعضاء:* ${uniqueJids.length}`;
 
       await sock.sendMessage(from, {
-        text: textToSend,
+        text: finalText,
         mentions: uniqueJids,
         contextInfo: { mentionedJid: uniqueJids },
       });
