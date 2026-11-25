@@ -283,22 +283,31 @@ const nombreRandom2 = safeNames[Math.floor(Math.random() * safeNames.length)];
 const imagenRandom = safeImgs[Math.floor(Math.random() * safeImgs.length)];
 const linkCanal = "https://whatsapp.com/channel/0029VbEBfWsBPzjRx5RPis2k";
 const canalJid = "120363428578732264@newsletter";
-const buttons = lang === "ar" ? [{ text: "📢 القناة", url: linkCanal }, { text: "📋 نسخ الرابط", copy: linkCanal }] : [{ text: "📢 Canal", url: linkCanal }, { text: "📋 Copiar enlace", copy: linkCanal }];
+const buttons = lang === "ar" ? [{ text: "Canal", url: linkCanal }, { text: "Copy", copy: linkCanal }] : [{ text: "Canal", url: linkCanal }, { text: "Copiar enlace", copy: linkCanal }];
 const targetJid = (typeof from === "string" && from.endsWith("@lid") && typeof sender === "string" && sender.endsWith("@s.whatsapp.net")) ? sender : from;
 const ctxInfo = { mentionedJid: [sender], isForwarded: true, forwardingScore: 999, forwardedNewsletterMessageInfo: { newsletterJid: canalJid, newsletterName: nombreRandom2, serverMessageId: -1 } };
 const withTimeout = (pr, ms) => Promise.race([pr, new Promise((_, rj) => setTimeout(() => rj(new Error("TIMEOUT")), ms))]);
+function buildImagePayload(src) {
+  if (!src) return null;
+  if (/^https?:\/\//i.test(src)) return { url: src };
+  if (fs.existsSync(src)) return fs.readFileSync(src);
+  return null;
+}
 if (isGroup && typeof sock.sendButtonMessage === "function") {
   try {
-    await withTimeout(sock.sendButtonMessage(targetJid, textoMenu, buttons, { title: nombreBot, footer: nombreRandom, quoted: msg, image: imagenRandom, mentions: [sender], contextInfo: ctxInfo }), 5000);
+    await withTimeout(sock.sendButtonMessage(targetJid, textoMenu, buttons, { title: nombreBot, footer: nombreRandom, quoted: msg, image: imagenRandom, mentions: [sender], contextInfo: ctxInfo }), 7000);
     return;
-  } catch (_) {}
+  } catch (eBtn) { console.error("[MENU-BTN-ERR]", eBtn?.message || eBtn); }
 }
 const captionText = textoMenu + nl + (lang === "ar" ? "القناة: " : "Canal: ") + linkCanal;
-try {
-  await withTimeout(sock.sendMessage(targetJid, { image: { url: imagenRandom }, caption: captionText, mentions: [sender], contextInfo: ctxInfo }, { quoted: msg }), 5000);
-} catch (_) {
-  await sock.sendMessage(targetJid, { text: captionText, mentions: [sender], contextInfo: ctxInfo }, { quoted: msg });
+const imgPayload = buildImagePayload(imagenRandom);
+if (imgPayload) {
+  try {
+    await withTimeout(sock.sendMessage(targetJid, { image: imgPayload, caption: captionText, mentions: [sender], contextInfo: ctxInfo }, { quoted: msg }), 8000);
+    return;
+  } catch (eImg) { console.error("[MENU-IMG-ERR]", eImg?.message || eImg); }
 }
+await sock.sendMessage(targetJid, { text: captionText, mentions: [sender], contextInfo: ctxInfo }, { quoted: msg });
 } catch (error) {
   console.error("Error crítico en el comando menu:", error?.message || error);
 }
