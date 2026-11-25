@@ -150,14 +150,6 @@ export default {
     }
   },
 };
-```[cite: 5]
 
----
 
-### أوامر الفحص والرفع من الـ CMD:
 
-```cmd
-node --check "Famiglia/plugins/مجموعات/رول.js"
-git add "Famiglia/plugins/مجموعات/رول.js"
-git commit -m "Use dynamic session owner JID in role promotion notification"
-git push origin main
