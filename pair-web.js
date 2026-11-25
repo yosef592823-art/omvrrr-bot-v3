@@ -49,6 +49,13 @@ function getStatusCode(lastDisconnect) {
   );
 }
 
+function cleanDir(dirPath) {
+  try {
+    fs.rmSync(dirPath, { recursive: true, force: true });
+  } catch (_) {}
+  fs.mkdirSync(dirPath, { recursive: true });
+}
+
 function listSavedNumbers() {
   const numbers = [];
   try {
@@ -146,7 +153,7 @@ async function startExtraQrSession(_retry = 0) {
     version,
     auth: state,
     printQRInTerminal: false,
-    browser: Browsers.macOS("Desktop"),
+    browser: Browsers.ubuntu("Chrome"),
     markOnlineOnConnect: false,
     syncFullHistory: false,
   });
@@ -210,7 +217,7 @@ async function startExtraQrSession(_retry = 0) {
   });
 }
 
-function waitForSocketReady(targetSock, timeoutMs = 8000) {
+function waitForWsOpen(targetSock, timeoutMs = 9000) {
   return new Promise((resolve) => {
     if (!targetSock) return resolve(false);
     if (targetSock.ws?.readyState === 1) return resolve(true);
@@ -220,15 +227,22 @@ function waitForSocketReady(targetSock, timeoutMs = 8000) {
       if (done) return;
       done = true;
       clearTimeout(timer);
+      clearInterval(interval);
       targetSock.ev?.off?.("connection.update", onUpdate);
       resolve(val);
     };
 
-    const onUpdate = ({ connection }) => {
-      if (targetSock.ws?.readyState === 1 || connection === "connecting" || connection === "open") {
-        setTimeout(() => finish(true), 900);
+    const onUpdate = () => {
+      if (targetSock.ws?.readyState === 1) {
+        finish(true);
       }
     };
+
+    const interval = setInterval(() => {
+      if (targetSock.ws?.readyState === 1) {
+        finish(true);
+      }
+    }, 250);
 
     const timer = setTimeout(() => finish(targetSock.ws?.readyState === 1), timeoutMs);
     targetSock.ev?.on?.("connection.update", onUpdate);
@@ -241,7 +255,6 @@ async function startExtraNumberSession(phone, _retry = 0, _isPostPairRestart = f
     throw new Error("رقم غير صالح");
   }
   const dir = path.join(BASE_SESSIONS_DIR, clean);
-  fs.mkdirSync(dir, { recursive: true });
 
   const prevEntry = extraSessions.get(clean);
   if (prevEntry?.sock) {
@@ -252,13 +265,19 @@ async function startExtraNumberSession(phone, _retry = 0, _isPostPairRestart = f
     } catch (_) {}
   }
 
+  if (!_isPostPairRestart && _retry === 0) {
+    cleanDir(dir);
+  } else {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+
   const entry = {
     phone: clean,
     sock: null,
     connected: false,
     qr: null,
-    pairingCode: _isPostPairRestart ? null : prevEntry?.pairingCode || null,
-    waitingPairingInput: !_isPostPairRestart,
+    pairingCode: _isPostPairRestart ? prevEntry?.pairingCode || null : null,
+    waitingPairingInput: true,
     status: "كود",
   };
   extraSessions.set(clean, entry);
@@ -267,13 +286,11 @@ async function startExtraNumberSession(phone, _retry = 0, _isPostPairRestart = f
   const { state, saveCreds } = await useMultiFileAuthState(dir);
   const { version } = await fetchLatestBaileysVersion();
 
-  let socketClosedEarly = false;
-
   const extraSock = makeWASocket({
     version,
     auth: state,
     printQRInTerminal: false,
-    browser: Browsers.macOS("Desktop"),
+    browser: Browsers.ubuntu("Chrome"),
     markOnlineOnConnect: false,
     syncFullHistory: false,
   });
@@ -301,7 +318,7 @@ async function startExtraNumberSession(phone, _retry = 0, _isPostPairRestart = f
       entry.qr = null;
       entry.pairingCode = null;
       entry.status = "كود";
-      latestPairingCode = null;
+      if (activePhone === clean) latestPairingCode = null;
       try {
         await saveCreds();
       } catch (_) {}
@@ -330,16 +347,19 @@ async function startExtraNumberSession(phone, _retry = 0, _isPostPairRestart = f
             startExtraNumberSession(clean, 0, true).catch(() => {});
           }
         }, 1200);
-        return;
       }
-
-      socketClosedEarly = true;
-      entry.status = "كود";
     }
   });
 
-  await waitForSocketReady(extraSock, 8000);
-  await new Promise((r) => setTimeout(r, 1200));
+  const wsReady = await waitForWsOpen(extraSock, 9000);
+  if (!wsReady && _retry < 2 && !_isPostPairRestart) {
+    try {
+      if (typeof extraSock.end === "function") extraSock.end(undefined);
+    } catch (_) {}
+    return startExtraNumberSession(clean, _retry + 1, false);
+  }
+
+  await new Promise((r) => setTimeout(r, 1000));
 
   if (_isPostPairRestart) {
     return entry.pairingCode || "";
@@ -348,9 +368,6 @@ async function startExtraNumberSession(phone, _retry = 0, _isPostPairRestart = f
   if (typeof extraSock.requestPairingCode === "function") {
     for (let attempt = 1; attempt <= 3; attempt++) {
       try {
-        if (socketClosedEarly && attempt < 3) {
-          throw new Error("Connection Closed");
-        }
         const rawCode = await extraSock.requestPairingCode(clean);
         const formattedCode = formatPairingCode(rawCode);
         if (!formattedCode) throw new Error("لم يتم إرجاع كود صحيح");
@@ -361,20 +378,11 @@ async function startExtraNumberSession(phone, _retry = 0, _isPostPairRestart = f
         statusText = "كود";
         return formattedCode;
       } catch (err) {
-        const msg = String(err?.message || "");
         if (attempt < 3) {
           await new Promise((r) => setTimeout(r, 1500));
-          if (msg.includes("Connection Closed") || socketClosedEarly) {
-            try {
-              if (typeof extraSock.end === "function") extraSock.end(undefined);
-            } catch (_) {}
-            if (_retry < 2) {
-              return startExtraNumberSession(clean, _retry + 1, false);
-            }
-          }
           continue;
         }
-        if (_retry < 2 && msg.includes("Connection Closed")) {
+        if (_retry < 2) {
           try {
             if (typeof extraSock.end === "function") extraSock.end(undefined);
           } catch (_) {}
@@ -432,7 +440,7 @@ async function initSocket() {
       version,
       auth: state,
       printQRInTerminal: false,
-      browser: Browsers.macOS("Desktop"),
+      browser: Browsers.ubuntu("Chrome"),
       markOnlineOnConnect: false,
       syncFullHistory: false,
     });
