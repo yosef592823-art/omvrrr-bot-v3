@@ -23,6 +23,7 @@ function loadRoasts() {
 }
 
 export default {
+  name: ["كاتش"],
   command: ["كاتش"],
   description: "إرسال رد عشوائي من ملف txt مع منشن للشخص المردود عليه",
   async run({ msg, args, text, reply }) {
