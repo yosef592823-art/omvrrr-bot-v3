@@ -10,16 +10,197 @@ import makeWASocket, {
 } from "@whiskeysockets/baileys";
 import QRCode from "qrcode";
 
-const PORT = Number(process.env.PORT || 3000);
-const AUTH_DIR = path.resolve("sessions/main");
+const PORT = Number(process.env.PORT || 8080);
+const BASE_SESSIONS_DIR = path.resolve("sessions");
+const MAIN_AUTH_DIR = path.join(BASE_SESSIONS_DIR, "main");
+
+fs.mkdirSync(MAIN_AUTH_DIR, { recursive: true });
 
 let sock = null;
 let socketConnected = false;
 let latestQrDataUrl = null;
 let latestPairingCode = null;
+let activePhone = null;
 let statusText = "جاري تهيئة الاتصال...";
-let botStarted = false;
-let botHandedOff = false;
+let mainBotStarted = false;
+let mainBotHandedOff = false;
+
+const extraSessions = new Map();
+const extraBotProcesses = new Map();
+
+function sanitizePhone(input) {
+  return String(input || "").replace(/[^0-9]/g, "");
+}
+
+function listSavedNumbers() {
+  const numbers = [];
+  try {
+    if (fs.existsSync(path.join(MAIN_AUTH_DIR, "creds.json"))) {
+      numbers.push({
+        id: "main",
+        label: "MAIN",
+        connected: Boolean(socketConnected || mainBotStarted || mainBotHandedOff),
+      });
+    }
+    const entries = fs.readdirSync(BASE_SESSIONS_DIR, { withFileTypes: true });
+    for (const entry of entries) {
+      if (entry.isDirectory() && entry.name !== "main" && /^\d{7,}$/.test(entry.name)) {
+        const hasCreds = fs.existsSync(path.join(BASE_SESSIONS_DIR, entry.name, "creds.json"));
+        const live = extraSessions.get(entry.name);
+        const proc = extraBotProcesses.get(entry.name);
+        numbers.push({
+          id: entry.name,
+          label: `+${entry.name}`,
+          connected: Boolean(live?.connected || proc || hasCreds),
+        });
+      }
+    }
+  } catch (_) {}
+  return numbers;
+}
+
+function spawnBotForSession(sessionId, sessionDir) {
+  if (!fs.existsSync("index.js")) return;
+  if (sessionId === "main") {
+    if (mainBotStarted) return;
+    mainBotStarted = true;
+    mainBotHandedOff = true;
+    statusText = "تم الربط! جاري تشغيل البوت...";
+    const ch = spawn(process.execPath, ["index.js"], {
+      stdio: "inherit",
+      env: {
+        ...process.env,
+        SESSION_ID: "main",
+        SESSION_DIR: sessionDir,
+      },
+      cwd: process.cwd(),
+    });
+    ch.on("exit", (code) => {
+      mainBotStarted = false;
+      statusText = `توقف البوت الرئيسي (${code})`;
+    });
+    return;
+  }
+
+  if (extraBotProcesses.has(sessionId)) return;
+  const ch = spawn(process.execPath, ["index.js"], {
+    stdio: "inherit",
+    env: {
+      ...process.env,
+      SESSION_ID: sessionId,
+      SESSION_DIR: sessionDir,
+      PHONE_NUMBER: sessionId,
+    },
+    cwd: process.cwd(),
+  });
+  extraBotProcesses.set(sessionId, ch);
+  ch.on("exit", () => {
+    extraBotProcesses.delete(sessionId);
+  });
+}
+
+async function startExtraNumberSession(phone) {
+  const clean = sanitizePhone(phone);
+  if (clean.length < 7) {
+    throw new Error("رقم غير صالح");
+  }
+  const dir = path.join(BASE_SESSIONS_DIR, clean);
+  fs.mkdirSync(dir, { recursive: true });
+
+  if (extraSessions.has(clean)) {
+    const existing = extraSessions.get(clean);
+    if (existing.sock) {
+      try {
+        if (typeof existing.sock.end === "function") existing.sock.end(undefined);
+      } catch (_) {}
+    }
+  }
+
+  const entry = {
+    phone: clean,
+    sock: null,
+    connected: false,
+    qr: null,
+    pairingCode: null,
+    status: `جاري تجهيز جلسة الرقم +${clean}...`,
+  };
+  extraSessions.set(clean, entry);
+  activePhone = clean;
+
+  const { state, saveCreds } = await useMultiFileAuthState(dir);
+  const { version } = await fetchLatestBaileysVersion();
+
+  const extraSock = makeWASocket({
+    version,
+    auth: state,
+    printQRInTerminal: false,
+    browser: Browsers.ubuntu("Chrome"),
+    markOnlineOnConnect: false,
+    syncFullHistory: false,
+  });
+
+  entry.sock = extraSock;
+  extraSock.ev.on("creds.update", saveCreds);
+
+  extraSock.ev.on("connection.update", async ({ connection, lastDisconnect, qr }) => {
+    if (connection === "connecting") {
+      entry.connected = true;
+      entry.status = `جاهز لطلب كود الرقم +${clean}`;
+    }
+    if (qr) {
+      entry.connected = true;
+      entry.qr = await QRCode.toDataURL(qr);
+      if (!entry.pairingCode) {
+        entry.status = `باركود جاهز للرقم +${clean}`;
+      }
+    }
+    if (connection === "open") {
+      entry.connected = true;
+      entry.qr = null;
+      entry.pairingCode = null;
+      entry.status = `تم ربط الرقم +${clean} وتشغيل البوت له`;
+      try {
+        await saveCreds();
+      } catch (_) {}
+      try {
+        if (typeof extraSock.end === "function") extraSock.end(undefined);
+      } catch (_) {}
+      setTimeout(() => {
+        spawnBotForSession(clean, dir);
+      }, 1500);
+    }
+    if (connection === "close") {
+      entry.connected = false;
+      const code = lastDisconnect?.error?.output?.statusCode;
+      const loggedOut = code === DisconnectReason.loggedOut;
+      entry.status = loggedOut
+        ? `تم تسجيل الخروج للرقم +${clean}`
+        : `إعادة اتصال الرقم +${clean}...`;
+      if (!loggedOut) {
+        setTimeout(() => {
+          startExtraNumberSession(clean).catch(() => {});
+        }, 3000);
+      }
+    }
+  });
+
+  await new Promise((r) => setTimeout(r, 1200));
+  if (typeof extraSock.requestPairingCode === "function") {
+    const rawCode = await extraSock.requestPairingCode(clean);
+    const formattedCode =
+      String(rawCode || "")
+        .replace(/[^A-Za-z0-9]/g, "")
+        .toUpperCase()
+        .match(/.{1,4}/g)
+        ?.join("-") || String(rawCode || "");
+    entry.pairingCode = formattedCode;
+    entry.status = `تم إنشاء الكود للرقم +${clean}`;
+    latestPairingCode = formattedCode;
+    statusText = `تم إنشاء الكود للرقم +${clean}`;
+    return formattedCode;
+  }
+  throw new Error("تعذر طلب كود الاقتران لهذا الرقم");
+}
 
 function findBg() {
   const f = fs
@@ -55,27 +236,11 @@ async function closePairingSocket() {
   } catch (_) {}
 }
 
-function startBot() {
-  if (botStarted || !fs.existsSync("index.js")) return;
-  botStarted = true;
-  botHandedOff = true;
-  statusText = "تم الربط! جاري تشغيل البوت...";
-  const ch = spawn(process.execPath, ["index.js"], {
-    stdio: "inherit",
-    env: process.env,
-    cwd: process.cwd(),
-  });
-  ch.on("exit", (code) => {
-    botStarted = false;
-    statusText = `توقف البوت (${code})`;
-  });
-}
-
 async function initSocket() {
-  if (botHandedOff || botStarted) return;
+  if (mainBotHandedOff || mainBotStarted) return;
   try {
     socketConnected = false;
-    const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
+    const { state, saveCreds } = await useMultiFileAuthState(MAIN_AUTH_DIR);
     const { version } = await fetchLatestBaileysVersion();
 
     sock = makeWASocket({
@@ -90,11 +255,11 @@ async function initSocket() {
     sock.ev.on("creds.update", saveCreds);
 
     sock.ev.on("connection.update", async ({ connection, lastDisconnect, qr }) => {
-      if (botHandedOff) return;
+      if (mainBotHandedOff) return;
 
       if (connection === "connecting") {
         socketConnected = true;
-        statusText = "جاهز لطلب كود الربط";
+        statusText = "جاهز لطلب كود الربط (يمكن ربط أكثر من رقم)";
       }
 
       if (qr) {
@@ -108,20 +273,20 @@ async function initSocket() {
       if (connection === "open") {
         latestQrDataUrl = null;
         latestPairingCode = null;
-        statusText = "تم الربط! جاري تسليم الجلسة للبوت...";
+        statusText = "تم الربط! جاري تشغيل البوت...";
         try {
           await saveCreds();
         } catch (_) {}
         await closePairingSocket();
         setTimeout(() => {
-          startBot();
+          spawnBotForSession("main", MAIN_AUTH_DIR);
         }, 1500);
         return;
       }
 
       if (connection === "close") {
         socketConnected = false;
-        if (botHandedOff) return;
+        if (mainBotHandedOff) return;
         const statusCode = lastDisconnect?.error?.output?.statusCode;
         const loggedOut = statusCode === DisconnectReason.loggedOut;
         statusText = loggedOut ? "تم تسجيل الخروج" : "إعادة الاتصال...";
@@ -132,7 +297,7 @@ async function initSocket() {
     });
   } catch (e) {
     socketConnected = false;
-    if (botHandedOff) return;
+    if (mainBotHandedOff) return;
     statusText = `خطأ: ${e.message}`;
     setTimeout(initSocket, 4000);
   }
@@ -168,7 +333,7 @@ const htmlPage = `<!doctype html>
       border-radius: 14px;
       padding: 13px;
       width: 100%;
-      max-width: 320px;
+      max-width: 350px;
       box-shadow: 0 16px 32px rgba(0, 0, 0, 0.5);
       text-align: center;
     }
@@ -265,6 +430,22 @@ const htmlPage = `<!doctype html>
       display: none;
       margin: 0 auto;
     }
+    .sessions-list {
+      margin-top: 8px;
+      text-align: right;
+      font-size: 11px;
+      color: #fecaca;
+      max-height: 110px;
+      overflow-y: auto;
+    }
+    .session-item {
+      background: rgba(24, 24, 27, 0.65);
+      padding: 4px 7px;
+      border-radius: 6px;
+      margin-bottom: 4px;
+      display: flex;
+      justify-content: space-between;
+    }
   </style>
 </head>
 <body>
@@ -272,7 +453,7 @@ const htmlPage = `<!doctype html>
     <h2>3MUVRR BOT</h2>
     <div class="status" id="status">جاري التحميل...</div>
     <div class="tabs">
-      <button type="button" class="tab active" id="tabCode" onclick="setMode('code')">الكود</button>
+      <button type="button" class="tab active" id="tabCode" onclick="setMode('code')">إضافة رقم / كود</button>
       <button type="button" class="tab" id="tabQr" onclick="setMode('qr')">الباركود</button>
     </div>
     <div class="box" id="codePanel">
@@ -284,6 +465,7 @@ const htmlPage = `<!doctype html>
       <div class="qr-hint" id="qrHint">بانتظار توليد الباركود...</div>
       <img class="qr" id="qrImg" alt="QR Code" />
     </div>
+    <div class="sessions-list" id="sessionsList"></div>
   </div>
   <script>
     let mode = "code";
@@ -308,6 +490,7 @@ const htmlPage = `<!doctype html>
         });
         const d = await r.json();
         if (!r.ok) alert(d.error || "تعذر إنشاء الكود");
+        await refreshState();
       } finally {
         btn.disabled = false;
         btn.innerText = "طلب كود الربط";
@@ -335,6 +518,14 @@ const htmlPage = `<!doctype html>
           qi.style.display = "none";
           qh.style.display = "block";
         }
+        const sl = document.getElementById("sessionsList");
+        if (Array.isArray(d.sessions) && d.sessions.length > 0) {
+          sl.innerHTML = d.sessions
+            .map(s => '<div class="session-item"><span>' + s.label + '</span><span>' + (s.connected ? 'نشط' : 'محفوظ') + '</span></div>')
+            .join("");
+        } else {
+          sl.innerHTML = "";
+        }
       } catch (_) {}
     }
     refreshState();
@@ -354,12 +545,14 @@ const server = http.createServer((req, res) => {
     return fs.createReadStream(bg.full).pipe(res);
   }
   if (req.method === "GET" && req.url === "/api/state") {
+    const activeExtra = activePhone ? extraSessions.get(activePhone) : null;
     res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
     return res.end(
       JSON.stringify({
-        status: statusText,
-        qr: latestQrDataUrl,
-        pairingCode: latestPairingCode,
+        status: activeExtra?.status || statusText,
+        qr: activeExtra?.qr || latestQrDataUrl,
+        pairingCode: activeExtra?.pairingCode || latestPairingCode,
+        sessions: listSavedNumbers(),
       })
     );
   }
@@ -368,32 +561,38 @@ const server = http.createServer((req, res) => {
     req.on("data", (ch) => (body += ch));
     req.on("end", async () => {
       try {
-        const clean = String(JSON.parse(body || "{}").phone || "").replace(
-          /[^0-9]/g,
-          ""
-        );
+        const clean = sanitizePhone(JSON.parse(body || "{}").phone);
         if (clean.length < 7) {
           res.writeHead(400, { "Content-Type": "application/json; charset=utf-8" });
           return res.end(JSON.stringify({ error: "رقم غير صالح" }));
         }
-        if (!sock || typeof sock.requestPairingCode !== "function" || !socketConnected) {
-          res.writeHead(503, { "Content-Type": "application/json; charset=utf-8" });
-          return res.end(JSON.stringify({ error: "الاتصال غير جاهز بعد، انتظر ثواني" }));
+
+        if (
+          sock &&
+          typeof sock.requestPairingCode === "function" &&
+          socketConnected &&
+          !fs.existsSync(path.join(MAIN_AUTH_DIR, "creds.json"))
+        ) {
+          const rawCode = await sock.requestPairingCode(clean);
+          const formattedCode =
+            String(rawCode || "")
+              .replace(/[^A-Za-z0-9]/g, "")
+              .toUpperCase()
+              .match(/.{1,4}/g)
+              ?.join("-") || String(rawCode || "");
+          latestPairingCode = formattedCode;
+          activePhone = null;
+          statusText = `تم إنشاء الكود للرقم +${clean}`;
+          res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+          return res.end(JSON.stringify({ ok: true, code: formattedCode }));
         }
-        const rawCode = await sock.requestPairingCode(clean);
-        const formattedCode =
-          String(rawCode || "")
-            .replace(/[^A-Za-z0-9]/g, "")
-            .toUpperCase()
-            .match(/.{1,4}/g)
-            ?.join("-") || String(rawCode || "");
-        latestPairingCode = formattedCode;
-        statusText = `تم إنشاء الكود للرقم +${clean}`;
+
+        const code = await startExtraNumberSession(clean);
         res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
-        res.end(JSON.stringify({ ok: true, code: formattedCode }));
+        return res.end(JSON.stringify({ ok: true, code, multiSession: true }));
       } catch (e) {
         res.writeHead(500, { "Content-Type": "application/json; charset=utf-8" });
-        res.end(JSON.stringify({ error: e.message }));
+        return res.end(JSON.stringify({ error: e.message }));
       }
     });
     return;
@@ -402,7 +601,22 @@ const server = http.createServer((req, res) => {
   res.end(htmlPage);
 });
 
-server.listen(PORT, () => {
-  console.log(`PAIR_WEB_RUNNING on http://localhost:${PORT}`);
+server.listen(PORT, "0.0.0.0", () => {
+  console.log(`PAIR_WEB_RUNNING on http://0.0.0.0:${PORT}`);
   initSocket();
+  for (const s of listSavedNumbers()) {
+    if (s.id !== "main" && /^\d{7,}$/.test(s.id)) {
+      spawnBotForSession(s.id, path.join(BASE_SESSIONS_DIR, s.id));
+    }
+  }
 });
+```[cite: 7]
+
+### أوامر الحفظ والرفع على GitHub:
+```cmd
+git add pair-web.js
+git commit -m "Fix multi-session pair-web.js and auto-start saved numbers"
+git push origin main
+```[cite: 7]
+
+بعد ما يرفع ويعمل Redeploy على Railway، جرّب اطلب كود لرقم إضافي من الصفحة وقولي ظهر في القائمة واشتغل معاك ولا لأ.

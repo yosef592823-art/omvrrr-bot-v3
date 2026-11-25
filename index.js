@@ -1,4 +1,5 @@
 import express from "express";
+import path from "path";
 import { loadPlugins, watchPlugins } from "./Famiglia/Corleone/pluginLoader.js";
 import { createConnection } from "./Famiglia/Corleone/connection.js";
 
@@ -10,8 +11,14 @@ process.on("uncaughtException", (err) => {
   console.error("[UNCAUGHT EXCEPTION]", err);
 });
 
+const sessionId = process.env.SESSION_ID || "main";
+const sessionDir = process.env.SESSION_DIR
+  ? path.resolve(process.env.SESSION_DIR)
+  : path.resolve("sessions", sessionId);
+const isSpawnedChild = Boolean(process.env.SESSION_DIR || process.env.SESSION_ID);
+
 const app = express();
-const PORT = process.env.PORT || 8080;
+const PORT = Number(process.env.PORT || 8080);
 
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
@@ -71,17 +78,33 @@ app.post("/pair", (req, res) => {
   res.json({ message: "تم استلام الرقم: " + phone + " — راجع Deploy Logs في Railway" });
 });
 
-app.listen(PORT, "0.0.0.0", () => {
-  console.log(`[WEB] Server running on port ${PORT}`);
-});
+if (!isSpawnedChild) {
+  app.listen(PORT, "0.0.0.0", () => {
+    console.log(`[WEB] Server running on port ${PORT}`);
+  });
+}
 
 async function main() {
   await loadPlugins();
-  watchPlugins();
-  await createConnection({ botLabel: "MAIN" });
+  if (!isSpawnedChild || sessionId === "main") {
+    watchPlugins();
+  }
+  await createConnection({
+    botLabel: sessionId === "main" ? "MAIN" : `+${sessionId}`,
+    sessionId,
+    sessionDir,
+  });
 }
 
 main().catch((err) => {
   console.error("[MAIN STARTUP ERROR]", err);
   process.exit(1);
 });
+```[cite: 9, 10]
+
+### أوامر الرفع السريعة:
+```cmd
+git add index.js pair-web.js
+git commit -m "Update index.js for multi-session support"
+git push origin main
+```[cite: 9, 10]
