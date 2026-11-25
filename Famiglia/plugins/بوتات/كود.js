@@ -5,7 +5,9 @@ const cooldowns = new Map();
 
 function extractPhoneFromJid(jid) {
   if (!jid) return "";
-  const norm = jidNormalizedUser(String(jid));
+  const str = String(jid);
+  if (str.endsWith("@lid")) return "";
+  const norm = jidNormalizedUser(str);
   if (norm.endsWith("@lid")) return "";
   const num = norm.split("@")[0].split(":")[0].replace(/\D/g, "");
   return num.length >= 8 ? num : "";
@@ -15,9 +17,11 @@ async function resolveSenderPhone({ sock, from, sender, msg, resolveLid }) {
   const candidates = [
     sender,
     msg?.key?.participant,
+    msg?.key?.participantAlt,
     msg?.participant,
     !String(from || "").endsWith("@g.us") ? from : "",
     msg?.key?.remoteJid,
+    msg?.key?.remoteJidAlt,
   ].filter(Boolean);
 
   for (const cand of candidates) {
@@ -40,17 +44,15 @@ async function resolveSenderPhone({ sock, from, sender, msg, resolveLid }) {
       } catch (_) {}
     }
 
-    const lidDigits = norm.split("@")[0].split(":")[0].replace(/\D/g, "");
-    if (lidDigits && typeof sock?.onWhatsApp === "function") {
+    const lidMapping = sock?.signalRepository?.lidMapping;
+    if (lidMapping && typeof lidMapping.getPNForLID === "function") {
       try {
-        const waCheck = await Promise.race([
-          sock.onWhatsApp(`${lidDigits}@s.whatsapp.net`),
-          new Promise((r) => setTimeout(() => r([]), 2500)),
+        const pn = await Promise.race([
+          lidMapping.getPNForLID(norm),
+          new Promise((r) => setTimeout(() => r(null), 2500)),
         ]);
-        if (Array.isArray(waCheck) && waCheck[0]?.exists && waCheck[0]?.jid) {
-          const fromWa = extractPhoneFromJid(waCheck[0].jid);
-          if (fromWa) return fromWa;
-        }
+        const fromPn = extractPhoneFromJid(pn);
+        if (fromPn) return fromPn;
       } catch (_) {}
     }
   }
