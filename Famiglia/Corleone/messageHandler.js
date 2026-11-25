@@ -12,6 +12,14 @@ import { autoForwardViewOnce } from "../plugins/مجموعات/فضح.js";
 const GROUP_TTL = 10 * 60 * 1000;
 const groupCache = new Map();
 
+export function clearGroupCache(jid = "") {
+  if (jid) {
+    groupCache.delete(String(jid));
+  } else {
+    groupCache.clear();
+  }
+}
+
 function unwrapMessage(m) {
   let msg = m;
   for (let i = 0; i < 6; i++) {
@@ -260,7 +268,7 @@ export async function handleMessage(sock, msg, botLabel = "MAIN") {
     }
 
     const liveSock = getLiveSock?.(botLabel);
-const activeSock = typeof liveSock?.sendMessage === "function" ? liveSock : sock;
+    const activeSock = typeof liveSock?.sendMessage === "function" ? liveSock : sock;
 
     const reply = async (content, quotedMsg = msg) => {
       const payload = typeof content === "string" ? { text: content } : content;
