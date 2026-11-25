@@ -8,23 +8,36 @@ const MAX_KNOWN = 500;
 
 const numOf = (jid = "") => String(jid).split("@")[0].split(":")[0];
 
-function getTargetJid(sock) {
-  const sockId = String(sock?.user?.id || "").trim();
-  const sockDigits = sockId.split("@")[0].split(":")[0].replace(/\D/g, "");
-  if (sockDigits) {
-    return `${sockDigits}@s.whatsapp.net`;
+async function getTargetJid(sock) {
+  const rawId = String(sock?.user?.id || "").trim();
+
+  if (rawId) {
+    const [userPart, serverPart] = rawId.split("@");
+    const cleanUser = String(userPart || "").split(":")[0].trim();
+
+    if (serverPart === "s.whatsapp.net" || serverPart === "hosted") {
+      const digits = cleanUser.replace(/\D/g, "");
+      if (digits.length >= 7) return `${digits}@s.whatsapp.net`;
+    }
+
+    if (serverPart === "lid") {
+      if (typeof sock?.signalRepository?.lidMapping?.getPNForLID === "function") {
+        try {
+          const pn = await sock.signalRepository.lidMapping.getPNForLID(`${cleanUser}@lid`);
+          const pnDigits = String(pn || "").split("@")[0].split(":")[0].replace(/\D/g, "");
+          if (pnDigits.length >= 7) return `${pnDigits}@s.whatsapp.net`;
+        } catch {}
+      }
+      if (cleanUser) return `${cleanUser}@lid`;
+    }
   }
 
   const envDigits = String(process.env.PHONE_NUMBER || "")
     .split("@")[0]
     .split(":")[0]
     .replace(/\D/g, "");
-  if (envDigits) {
+  if (envDigits.length >= 7) {
     return `${envDigits}@s.whatsapp.net`;
-  }
-
-  if (sockId.includes("@")) {
-    return sockId;
   }
 
   return "";
@@ -64,7 +77,7 @@ async function groupImage(sock, groupJid) {
 
 /** يرسل نص المراقبة مع صورة المجموعة إن توفّرت، وإلا نصاً فقط إلى الشات الخاص بالرقم المرتبط. */
 async function sendMonitor(sock, groupJid, text, mentions) {
-  const destJid = getTargetJid(sock);
+  const destJid = await getTargetJid(sock);
   if (!destJid) return;
 
   const groupLabel = await getGroupLabel(sock, groupJid);
@@ -164,6 +177,6 @@ export default {
 ### أوامر الرفع:
 
 ```cmd
-git add .
-git commit -m "Remove hardcoded owner number from group monitor"
+git add "Famiglia/Corleone/مضاد/المراقبة.js"
+git commit -m "Resolve session PN or LID cleanly in monitor alerts"
 git push origin main
