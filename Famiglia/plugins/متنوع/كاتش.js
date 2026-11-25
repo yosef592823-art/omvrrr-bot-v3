@@ -5,6 +5,9 @@ import { fileURLToPath } from "url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROASTS_FILE = path.resolve(__dirname, "../../Corleone/data/ta7fel.txt");
 
+const INTERVAL_MS = 2500;
+const activeLoops = new Map();
+
 function resolveTarget(msg, args, text) {
   const ctx = msg?.message?.extendedTextMessage?.contextInfo || msg?.message?.imageMessage?.contextInfo || msg?.message?.videoMessage?.contextInfo || {};
   if (ctx.participant) return ctx.participant;
@@ -22,22 +25,64 @@ function loadRoasts() {
     .filter(Boolean);
 }
 
+function stopLoop(chatKey) {
+  const existing = activeLoops.get(chatKey);
+  if (!existing) return false;
+  existing.stopped = true;
+  if (existing.timer) clearTimeout(existing.timer);
+  activeLoops.delete(chatKey);
+  return true;
+}
+
+function buildMessage(targetJid, lines) {
+  const chosen = lines[Math.floor(Math.random() * lines.length)];
+  const tag = "@" + String(targetJid).split("@")[0];
+  const finalText = chosen.includes("@user") ? chosen.replace(/@user/g, tag) : `${tag} ${chosen}`;
+  return { text: finalText, mentions: [targetJid] };
+}
+
 export default {
-  name: ["كاتش"],
-  command: ["كاتش"],
-  description: "إرسال رد عشوائي من ملف txt مع منشن للشخص المردود عليه",
-  async run({ msg, args, text, reply }) {
+  name: ["كاتش", "خلاص"],
+  command: ["كاتش", "خلاص"],
+  description: "إرسال متواصل من ملف txt مع منشن للشخص المردود عليه حتى إيقافه بالأمر .خلاص",
+  async run({ sock, from, msg, args, text, cmdName, reply }) {
+    const cmd = String(cmdName || "").trim();
+    const chatKey = from;
+    if (cmd === "خلاص") {
+      const stopped = stopLoop(chatKey);
+      if (!stopped) {
+        return await reply("ℹ️ مفيش إرسال شغال حالياً في الشات ده.");
+      }
+      return await reply("🛑 تم إيقاف الإرسال بنجاح.");
+    }
     const targetJid = resolveTarget(msg, args, text);
     if (!targetJid) {
-      return await reply("⚠️ اعمل ريبلاي (رد) على رسالة الشخص اللي عايز تمنشنه وتبعتله.");
+      return await reply("⚠️ اعمل ريبلاي (رد) على رسالة الشخص اللي عايز تمنشنه وتبدأ عليه.");
     }
-    const lines = loadRoasts();
-    if (lines.length === 0) {
+    const initialLines = loadRoasts();
+    if (initialLines.length === 0) {
       return await reply("⚠️ ملف الشتايم (ta7fel.txt) فاضي، أضف سطور بداخله أولاً.");
     }
-    const chosen = lines[Math.floor(Math.random() * lines.length)];
-    const tag = "@" + String(targetJid).split("@")[0];
-    const finalText = chosen.includes("@user") ? chosen.replace(/@user/g, tag) : `${tag} ${chosen}`;
-    return await reply({ text: finalText, mentions: [targetJid] });
+    stopLoop(chatKey);
+    const state = { stopped: false, timer: null, targetJid };
+    activeLoops.set(chatKey, state);
+    await reply("🔥 بدأ الإرسال المستمر... ابعت .خلاص لإيقافه.");
+    const tick = async () => {
+      if (state.stopped || activeLoops.get(chatKey) !== state) return;
+      const lines = loadRoasts();
+      if (lines.length === 0) {
+        stopLoop(chatKey);
+        return;
+      }
+      try {
+        if (typeof sock?.sendMessage === "function") {
+          await sock.sendMessage(from, buildMessage(targetJid, lines));
+        }
+      } catch (_) {}
+      if (!state.stopped && activeLoops.get(chatKey) === state) {
+        state.timer = setTimeout(tick, INTERVAL_MS);
+      }
+    };
+    state.timer = setTimeout(tick, 500);
   },
 };
