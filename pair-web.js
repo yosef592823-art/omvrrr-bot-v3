@@ -610,13 +610,3 @@ server.listen(PORT, "0.0.0.0", () => {
     }
   }
 });
-```[cite: 7]
-
-### أوامر الحفظ والرفع على GitHub:
-```cmd
-git add pair-web.js
-git commit -m "Fix multi-session pair-web.js and auto-start saved numbers"
-git push origin main
-```[cite: 7]
-
-بعد ما يرفع ويعمل Redeploy على Railway، جرّب اطلب كود لرقم إضافي من الصفحة وقولي ظهر في القائمة واشتغل معاك ولا لأ.
