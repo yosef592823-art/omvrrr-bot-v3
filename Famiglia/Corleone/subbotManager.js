@@ -1,3 +1,15 @@
+﻿
+
+
+
+const _claimedCmds = new Set();
+export function claimOnce(msgId) {
+  if (!msgId) return true;
+  if (_claimedCmds.has(msgId)) return false;
+  _claimedCmds.add(msgId);
+  setTimeout(function () { _claimedCmds.delete(msgId); }, 30000);
+  return true;
+}
 export async function broadcastReaccionCanal({ canalJid, serverId, emoji, ventanaMs = 5000 }) {
   const bots = getAllSockets().filter((s) => s && s.user);
 
