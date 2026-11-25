@@ -3,8 +3,63 @@ import { jidNormalizedUser } from "@whiskeysockets/baileys";
 
 const cooldowns = new Map();
 
+function extractPhoneFromJid(jid) {
+  if (!jid) return "";
+  const norm = jidNormalizedUser(String(jid));
+  if (norm.endsWith("@lid")) return "";
+  const num = norm.split("@")[0].split(":")[0].replace(/\D/g, "");
+  return num.length >= 8 ? num : "";
+}
+
+async function resolveSenderPhone({ sock, from, sender, msg, resolveLid }) {
+  const candidates = [
+    sender,
+    msg?.key?.participant,
+    msg?.participant,
+    !String(from || "").endsWith("@g.us") ? from : "",
+    msg?.key?.remoteJid,
+  ].filter(Boolean);
+
+  for (const cand of candidates) {
+    const direct = extractPhoneFromJid(cand);
+    if (direct) return direct;
+  }
+
+  for (const cand of candidates) {
+    const norm = jidNormalizedUser(String(cand));
+    if (!norm.endsWith("@lid")) continue;
+
+    if (typeof resolveLid === "function") {
+      try {
+        const resolved = await Promise.race([
+          resolveLid(norm),
+          new Promise((r) => setTimeout(() => r(norm), 3000)),
+        ]);
+        const fromResolved = extractPhoneFromJid(resolved);
+        if (fromResolved) return fromResolved;
+      } catch (_) {}
+    }
+
+    const lidDigits = norm.split("@")[0].split(":")[0].replace(/\D/g, "");
+    if (lidDigits && typeof sock?.onWhatsApp === "function") {
+      try {
+        const waCheck = await Promise.race([
+          sock.onWhatsApp(`${lidDigits}@s.whatsapp.net`),
+          new Promise((r) => setTimeout(() => r([]), 2500)),
+        ]);
+        if (Array.isArray(waCheck) && waCheck[0]?.exists && waCheck[0]?.jid) {
+          const fromWa = extractPhoneFromJid(waCheck[0].jid);
+          if (fromWa) return fromWa;
+        }
+      } catch (_) {}
+    }
+  }
+
+  return "";
+}
+
 export default {
-  name: ["كود"],
+  name: ["كود", "بوت"],
   description: "يربط رقمك كبوت فرعي",
   category: "البوتات الفرعية",
   ownerOnly: false,
@@ -14,20 +69,7 @@ export default {
       await react("🔑");
     } catch (_) {}
 
-    let resolved = jidNormalizedUser(sender || from || "");
-
-    if (resolved.endsWith("@lid") && typeof resolveLid === "function") {
-      try {
-        resolved = await Promise.race([
-          resolveLid(resolved),
-          new Promise((r) => setTimeout(() => r(resolved), 3000)),
-        ]);
-      } catch (_) {}
-    }
-
-    let phone = resolved.endsWith("@lid")
-      ? ""
-      : String(resolved || "").split("@")[0].replace(/\D/g, "");
+    let phone = await resolveSenderPhone({ sock, from, sender, msg, resolveLid });
 
     if (args?.[0]) {
       const manual = String(args[0]).replace(/\D/g, "");
