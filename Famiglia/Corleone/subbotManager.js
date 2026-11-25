@@ -9,12 +9,22 @@ export function getLiveSock(sockOrLabel) {
   if (typeof sockOrLabel === "object") {
     if (sockOrLabel.isOpen) return sockOrLabel;
     const num = String(sockOrLabel.user?.id || "").split(":")[0].split("@")[0];
-    return num ? (getLiveSocketFor(num) || sockOrLabel) : sockOrLabel;
+    if (num && typeof getLiveSocketFor === "function") {
+      const live = getLiveSocketFor(num);
+      if (live) return live;
+    }
+    return sockOrLabel;
   }
   const target = String(sockOrLabel).trim().toLowerCase();
-  if (target === "main" && mainSock?.isOpen) return mainSock;
-  for (const [, entry] of sockets.entries()) {
-    if (entry?.sock?.isOpen) return entry.sock;
+  const mainEntry = typeof activeBots !== "undefined" ? (activeBots.get("main") || activeBots.get("MAIN")) : null;
+  const mainSock = mainEntry?.sock || null;
+  if (target === "main") {
+    if (mainSock && mainSock.isOpen !== false) return mainSock;
+  }
+  if (typeof activeBots !== "undefined") {
+    for (const [, entry] of activeBots.entries()) {
+      if (entry?.sock && entry.sock.isOpen !== false) return entry.sock;
+    }
   }
   return mainSock || null;
 }
