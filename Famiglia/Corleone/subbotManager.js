@@ -78,3 +78,6 @@ export async function requestSubbotCode(id, phone, parentSock, replyJid) {
   if (!pairingCode) throw new Error("لم يتم إرجاع رمز اقتران من واتساب");
   return pairingCode;
 }
+export function getMainSock() {
+  return getLiveSock("main");
+}
