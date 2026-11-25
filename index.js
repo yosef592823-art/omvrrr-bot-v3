@@ -100,11 +100,3 @@ main().catch((err) => {
   console.error("[MAIN STARTUP ERROR]", err);
   process.exit(1);
 });
-```[cite: 9, 10]
-
-### أوامر الرفع السريعة:
-```cmd
-git add index.js pair-web.js
-git commit -m "Update index.js for multi-session support"
-git push origin main
-```[cite: 9, 10]
