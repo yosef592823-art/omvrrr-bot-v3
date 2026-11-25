@@ -3,6 +3,21 @@
 
 
 const _claimedCmds = new Set();
+
+export function getLiveSock(sockOrLabel) {
+  if (!sockOrLabel) return null;
+  if (typeof sockOrLabel === "object") {
+    if (sockOrLabel.isOpen) return sockOrLabel;
+    const num = String(sockOrLabel.user?.id || "").split(":")[0].split("@")[0];
+    return num ? (getLiveSocketFor(num) || sockOrLabel) : sockOrLabel;
+  }
+  const target = String(sockOrLabel).trim().toLowerCase();
+  if (target === "main" && mainSock?.isOpen) return mainSock;
+  for (const [, entry] of sockets.entries()) {
+    if (entry?.sock?.isOpen) return entry.sock;
+  }
+  return mainSock || null;
+}
 export function claimOnce(msgId) {
   if (!msgId) return true;
   if (_claimedCmds.has(msgId)) return false;
