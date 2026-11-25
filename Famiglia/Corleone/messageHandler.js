@@ -228,6 +228,7 @@ export async function handleMessage(sock, msg, botLabel = "MAIN") {
       : [String(config.prefix || ".")];
 
     const usedPrefix = prefixes.find((p) => p && body.startsWith(p));
+    if (usedPrefix) console.error("[DBG-IN]", botLabel, "from="+from, "sender="+senderNum, "body="+body);
     if (!usedPrefix) return;
 
     const withoutPrefix = body.slice(usedPrefix.length).trim();
