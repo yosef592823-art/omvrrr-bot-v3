@@ -5,8 +5,10 @@ import { fileURLToPath } from "url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROASTS_FILE = path.resolve(__dirname, "../../Corleone/data/ta7fel.txt");
 
-const INTERVAL_MS = 2500;
+const INTERVAL_MS = 350;
 const activeLoops = new Map();
+let cachedLines = null;
+let lastMtimeMs = 0;
 
 function resolveTarget(msg, args, text) {
   const ctx = msg?.message?.extendedTextMessage?.contextInfo || msg?.message?.imageMessage?.contextInfo || msg?.message?.videoMessage?.contextInfo || {};
@@ -19,10 +21,14 @@ function resolveTarget(msg, args, text) {
 
 function loadRoasts() {
   if (!fs.existsSync(ROASTS_FILE)) return [];
-  return fs.readFileSync(ROASTS_FILE, "utf8")
+  const stat = fs.statSync(ROASTS_FILE);
+  if (cachedLines && stat.mtimeMs === lastMtimeMs) return cachedLines;
+  lastMtimeMs = stat.mtimeMs;
+  cachedLines = fs.readFileSync(ROASTS_FILE, "utf8")
     .split(/\r?\n/)
     .map((line) => line.trim())
     .filter(Boolean);
+  return cachedLines;
 }
 
 function stopLoop(chatKey) {
@@ -44,45 +50,41 @@ function buildMessage(targetJid, lines) {
 export default {
   name: ["كاتش", "خلاص"],
   command: ["كاتش", "خلاص"],
-  description: "إرسال متواصل من ملف txt مع منشن للشخص المردود عليه حتى إيقافه بالأمر .خلاص",
+  description: "إرسال سريع متواصل من ملف txt مع منشن للشخص المردود عليه حتى إيقافه بالأمر .خلاص",
   async run({ sock, from, msg, args, text, cmdName, reply }) {
     const cmd = String(cmdName || "").trim();
     const chatKey = from;
     if (cmd === "خلاص") {
-      const stopped = stopLoop(chatKey);
-      if (!stopped) {
-        return await reply("ℹ️ مفيش إرسال شغال حالياً في الشات ده.");
-      }
-      return await reply("🛑 تم إيقاف الإرسال بنجاح.");
+      stopLoop(chatKey);
+      return;
     }
     const targetJid = resolveTarget(msg, args, text);
     if (!targetJid) {
       return await reply("⚠️ اعمل ريبلاي (رد) على رسالة الشخص اللي عايز تمنشنه وتبدأ عليه.");
     }
-    const initialLines = loadRoasts();
-    if (initialLines.length === 0) {
+    const lines = loadRoasts();
+    if (lines.length === 0) {
       return await reply("⚠️ ملف الشتايم (ta7fel.txt) فاضي، أضف سطور بداخله أولاً.");
     }
     stopLoop(chatKey);
     const state = { stopped: false, timer: null, targetJid };
     activeLoops.set(chatKey, state);
-    await reply("🔥 بدأ الإرسال المستمر... ابعت .خلاص لإيقافه.");
     const tick = async () => {
       if (state.stopped || activeLoops.get(chatKey) !== state) return;
-      const lines = loadRoasts();
-      if (lines.length === 0) {
+      const currentLines = cachedLines && cachedLines.length ? cachedLines : loadRoasts();
+      if (!currentLines.length) {
         stopLoop(chatKey);
         return;
       }
       try {
         if (typeof sock?.sendMessage === "function") {
-          await sock.sendMessage(from, buildMessage(targetJid, lines));
+          await sock.sendMessage(from, buildMessage(targetJid, currentLines));
         }
       } catch (_) {}
       if (!state.stopped && activeLoops.get(chatKey) === state) {
         state.timer = setTimeout(tick, INTERVAL_MS);
       }
     };
-    state.timer = setTimeout(tick, 500);
+    state.timer = setTimeout(tick, 0);
   },
 };
