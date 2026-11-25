@@ -13,6 +13,7 @@ import QRCode from "qrcode";
 const PORT = Number(process.env.PORT || 8080);
 const BASE_SESSIONS_DIR = path.resolve("sessions");
 const MAIN_AUTH_DIR = path.join(BASE_SESSIONS_DIR, "main");
+const CODE_TTL_MS = 20000;
 
 fs.mkdirSync(MAIN_AUTH_DIR, { recursive: true });
 
@@ -20,6 +21,7 @@ let sock = null;
 let socketConnected = false;
 let latestQrDataUrl = null;
 let latestPairingCode = null;
+let latestPairingExpiresAt = 0;
 let activePhone = null;
 let statusText = "كود";
 let mainBotStarted = false;
@@ -28,6 +30,32 @@ let mainBotHandedOff = false;
 let extraQrSession = null;
 const extraSessions = new Map();
 const extraBotProcesses = new Map();
+
+function setPairingCodeValue(code, phone = null) {
+  latestPairingCode = code || null;
+  latestPairingExpiresAt = code ? Date.now() + CODE_TTL_MS : 0;
+  if (phone) activePhone = phone;
+}
+
+function clearPairingCodeValue() {
+  latestPairingCode = null;
+  latestPairingExpiresAt = 0;
+  if (activePhone && extraSessions.has(activePhone)) {
+    const entry = extraSessions.get(activePhone);
+    if (entry) entry.pairingCode = null;
+  }
+}
+
+function consumeCurrentPairingCode() {
+  if (!latestPairingCode) return null;
+  if (Date.now() > latestPairingExpiresAt) {
+    clearPairingCodeValue();
+    return null;
+  }
+  const code = latestPairingCode;
+  clearPairingCodeValue();
+  return code;
+}
 
 function sanitizePhone(input) {
   return String(input || "").replace(/[^0-9]/g, "");
@@ -276,7 +304,7 @@ async function startExtraNumberSession(phone, _postPairRestarts = 0) {
     sock: null,
     connected: false,
     qr: null,
-    pairingCode: _postPairRestarts > 0 ? prevEntry?.pairingCode || null : null,
+    pairingCode: null,
     waitingPairingInput: _postPairRestarts === 0,
     status: "كود",
   };
@@ -318,7 +346,7 @@ async function startExtraNumberSession(phone, _postPairRestarts = 0) {
       entry.qr = null;
       entry.pairingCode = null;
       entry.status = "كود";
-      if (activePhone === clean) latestPairingCode = null;
+      if (activePhone === clean) clearPairingCodeValue();
       try {
         await saveCreds();
       } catch (_) {}
@@ -352,7 +380,7 @@ async function startExtraNumberSession(phone, _postPairRestarts = 0) {
   });
 
   if (_postPairRestarts > 0) {
-    return entry.pairingCode || "";
+    return "";
   }
 
   await waitForWsOpen(extraSock, 7000);
@@ -365,7 +393,7 @@ async function startExtraNumberSession(phone, _postPairRestarts = 0) {
     entry.pairingCode = formattedCode;
     entry.waitingPairingInput = true;
     entry.status = "كود";
-    latestPairingCode = formattedCode;
+    setPairingCodeValue(formattedCode, clean);
     statusText = "كود";
     return formattedCode;
   }
@@ -443,7 +471,7 @@ async function initSocket() {
 
       if (connection === "open") {
         latestQrDataUrl = null;
-        latestPairingCode = null;
+        clearPairingCodeValue();
         statusText = "كود";
         try {
           await saveCreds();
@@ -624,6 +652,24 @@ const htmlPage = `<!doctype html>
   <script>
     let mode = "code";
     let qrRequestedOnce = false;
+    let hideCodeTimer = null;
+
+    function showCodeOnce(code) {
+      const cb = document.getElementById("codeBox");
+      if (!code) {
+        cb.style.display = "none";
+        cb.innerText = "";
+        return;
+      }
+      cb.style.display = "block";
+      cb.innerText = code;
+      if (hideCodeTimer) clearTimeout(hideCodeTimer);
+      hideCodeTimer = setTimeout(() => {
+        cb.style.display = "none";
+        cb.innerText = "";
+      }, 20000);
+    }
+
     function setMode(m) {
       mode = m;
       document.getElementById("tabCode").classList.toggle("active", m === "code");
@@ -636,6 +682,7 @@ const htmlPage = `<!doctype html>
         fetch("/api/qr", { method: "POST" }).catch(() => {});
       }
     }
+
     async function requestCode() {
       const raw = document.getElementById("phone").value.replace(/[^0-9]/g, "");
       if (raw.length < 7) return alert("اكتب رقم هاتف صحيح مع كود الدولة");
@@ -649,25 +696,23 @@ const htmlPage = `<!doctype html>
           body: JSON.stringify({ phone: raw }),
         });
         const d = await r.json();
-        if (!r.ok) alert(d.error || "تعذر إنشاء الكود");
-        await refreshState();
+        if (!r.ok) {
+          alert(d.error || "تعذر إنشاء الكود");
+        } else if (d.code) {
+          showCodeOnce(d.code);
+        }
+        await refreshQrOnly();
       } finally {
         btn.disabled = false;
         btn.innerText = "طلب كود الربط";
       }
     }
-    async function refreshState() {
+
+    async function refreshQrOnly() {
       try {
         const r = await fetch("/api/state");
         const d = await r.json();
         document.getElementById("status").innerText = mode === "qr" ? "باركود" : "كود";
-        const cb = document.getElementById("codeBox");
-        if (d.pairingCode) {
-          cb.style.display = "block";
-          cb.innerText = d.pairingCode;
-        } else {
-          cb.style.display = "none";
-        }
         const qi = document.getElementById("qrImg");
         const qh = document.getElementById("qrHint");
         if (d.qr) {
@@ -680,8 +725,9 @@ const htmlPage = `<!doctype html>
         }
       } catch (_) {}
     }
-    refreshState();
-    setInterval(refreshState, 2000);
+
+    refreshQrOnly();
+    setInterval(refreshQrOnly, 2000);
   </script>
 </body>
 </html>`;
@@ -697,13 +743,13 @@ const server = http.createServer((req, res) => {
     return fs.createReadStream(bg.full).pipe(res);
   }
   if (req.method === "GET" && req.url === "/api/state") {
-    const activeExtra = activePhone ? extraSessions.get(activePhone) : null;
+    const pairingCode = consumeCurrentPairingCode();
     res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
     return res.end(
       JSON.stringify({
-        status: extraQrSession?.status || activeExtra?.status || statusText,
-        qr: extraQrSession?.qr || activeExtra?.qr || latestQrDataUrl,
-        pairingCode: activeExtra?.pairingCode || latestPairingCode,
+        status: extraQrSession?.status || statusText,
+        qr: extraQrSession?.qr || latestQrDataUrl,
+        pairingCode,
         sessions: listSavedNumbers(),
       })
     );
@@ -739,8 +785,7 @@ const server = http.createServer((req, res) => {
         ) {
           const rawCode = await sock.requestPairingCode(clean);
           const formattedCode = formatPairingCode(rawCode);
-          latestPairingCode = formattedCode;
-          activePhone = null;
+          setPairingCodeValue(formattedCode, null);
           statusText = "كود";
           res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
           return res.end(JSON.stringify({ ok: true, code: formattedCode }));
