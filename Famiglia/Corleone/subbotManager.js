@@ -62,6 +62,18 @@ function esLabelGenerico(label) {
   return !label || label === "Subbot" || label === "MAIN" || label.startsWith("SUB_");
 }
 
+async function getBaileysVersionSafe() {
+  try {
+    const res = await Promise.race([
+      fetchLatestBaileysVersion(),
+      new Promise((_, reject) => setTimeout(() => reject(new Error("version_timeout")), 6000)),
+    ]);
+    return res?.version;
+  } catch {
+    return undefined;
+  }
+}
+
 export function registerMainBot(sock, label = "MAIN") {
   mainSock = sock;
   const rawJid = sock.user?.id || "";
@@ -193,7 +205,7 @@ async function startSubbotConnection(id, sessionDir, phoneNumber = null, onCode 
   await mkdir(sessionDir, { recursive: true });
 
   const { state, saveCreds, closeDb } = await useSQLiteAuthState(sessionDir);
-  const { version } = await fetchLatestBaileysVersion();
+  const version = await getBaileysVersionSafe();
   const useCode = !!phoneNumber && !state.creds.registered;
 
   let sock;
@@ -215,8 +227,7 @@ async function startSubbotConnection(id, sessionDir, phoneNumber = null, onCode 
   }
 
   try {
-    sock = makeWASocket({
-      version,
+    const socketConfig = {
       auth: {
         creds: state.creds,
         keys: makeCacheableSignalKeyStore(state.keys, logger),
@@ -227,20 +238,23 @@ async function startSubbotConnection(id, sessionDir, phoneNumber = null, onCode 
       syncFullHistory: false,
       markOnlineOnConnect: false,
       generateHighQualityLinkPreview: false,
-      connectTimeoutMs: 60000,
+      connectTimeoutMs: 45000,
       keepAliveIntervalMs: 30000,
-      retryRequestDelayMs: 3000,
-      defaultQueryTimeoutMs: 60000,
-    });
+      retryRequestDelayMs: 2500,
+      defaultQueryTimeoutMs: 25000,
+    };
+    if (version) socketConfig.version = version;
+    sock = makeWASocket(socketConfig);
   } catch (e) {
     try {
       closeDb();
     } catch {}
     log.error(`[${id}] فشل إنشاء الاتصال: ${e.message}`);
-    if (onCode && _attempt < 2) {
-      await new Promise((r) => setTimeout(r, 2000));
+    if (onCode && _attempt < 1) {
+      await new Promise((r) => setTimeout(r, 1500));
       return startSubbotConnection(id, sessionDir, phoneNumber, onCode, _attempt + 1);
     }
+    if (onCode) throw e;
     setTimeout(() => startSubbotConnection(id, sessionDir, phoneNumber, onCode, _attempt + 1), backoffDelay(_attempt));
     return;
   }
@@ -254,16 +268,18 @@ async function startSubbotConnection(id, sessionDir, phoneNumber = null, onCode 
   makeSendResilient(sock);
 
   if (useCode) {
-    await new Promise((r) => setTimeout(r, 2500));
+    await new Promise((r) => setTimeout(r, 1500));
     const cleanPhone = String(phoneNumber || "").replace(/\D/g, "");
-    let codeRequested = false;
-    for (let attempt = 1; attempt <= 3; attempt++) {
+    let lastErr = null;
+    for (let attempt = 1; attempt <= 2; attempt++) {
       try {
-        let code = await sock.requestPairingCode(cleanPhone);
+        let code = await Promise.race([
+          sock.requestPairingCode(cleanPhone),
+          new Promise((_, reject) => setTimeout(() => reject(new Error("تأخر رد خادم واتساب في إرسال الكود")), 12000)),
+        ]);
         code = String(code || "").replace(/[^0-9A-Za-z]/g, "").toUpperCase();
         code = code.match(/.{1,4}/g)?.join("-") || code;
         if (!code) throw new Error("لم يتم إرجاع كود");
-        codeRequested = true;
         onCode?.(code);
 
         pairingTimer = setTimeout(() => {
@@ -276,22 +292,21 @@ async function startSubbotConnection(id, sessionDir, phoneNumber = null, onCode 
             removeSubbot(id);
           }
         }, PAIRING_TIMEOUT_MS);
+        lastErr = null;
         break;
       } catch (e) {
-        if (attempt === 3) {
-          log.error(`[${id}] تعذّر طلب الرمز: ${e.message}`);
-          try {
-            closeDb();
-          } catch {}
-          sockets.delete(id);
-          if (onCode) throw e;
-          return;
-        }
-        await new Promise((r) => setTimeout(r, 2000));
+        lastErr = e;
+        if (attempt < 2) await new Promise((r) => setTimeout(r, 1500));
       }
     }
-    if (!codeRequested && onCode) {
-      throw new Error("تعذر توليد كود الاقتران");
+    if (lastErr) {
+      log.error(`[${id}] تعذّر طلب الرمز: ${lastErr.message}`);
+      try {
+        closeDb();
+      } catch {}
+      sockets.delete(id);
+      if (onCode) throw lastErr;
+      return;
     }
   }
 
@@ -388,118 +403,4 @@ export function launchSubbot(id) {
   if (sockets.has(id)) return;
 
   const sessionDir = path.resolve(`${SUBBOTS_DIR}/${id}`);
-  if (!fs.existsSync(sessionDir)) fs.mkdirSync(sessionDir, { recursive: true });
-
-  log.info(`[MANAGER] تشغيل البوت الفرعي: ${id}`);
-
-  startSubbotConnection(id, sessionDir).catch((e) => {
-    log.error(`[MANAGER] خطأ في تشغيل ${id}: ${e.message}`);
-    handleSockExit(id);
-  });
-}
-
-export async function requestSubbotCode(id, phoneNumber, sock, from) {
-  const sessionDir = path.resolve(`${SUBBOTS_DIR}/${id}`);
-  if (!fs.existsSync(sessionDir)) fs.mkdirSync(sessionDir, { recursive: true });
-  if (sockets.has(id)) removeSubbot(id);
-
-  return new Promise((resolve, reject) => {
-    let settled = false;
-    let sentSuccess = false;
-
-    const timeout = setTimeout(() => {
-      if (!settled) {
-        settled = true;
-        clearInterval(checkOnline);
-        reject(new Error("انتهت مهلة انتظار الرمز"));
-      }
-    }, 30000);
-
-    const cleanupTimeout = setTimeout(() => {
-      const bot = activeBots.get(id);
-      if (!bot || bot.status !== "online") {
-        log.warn(`[MANAGER] البوت الفرعي ${id} لم يتصل — حذف`);
-        removeSubbot(id);
-      }
-    }, 75_000);
-
-    const checkOnline = setInterval(() => {
-      const bot = activeBots.get(id);
-      if (bot?.status === "online" && !sentSuccess) {
-        sentSuccess = true;
-        clearInterval(checkOnline);
-        clearTimeout(cleanupTimeout);
-        const userNum = id.replace("sub_", "");
-        const userJid = bot.jid || `${userNum}@s.whatsapp.net`;
-        sock
-          .sendMessage(from, {
-            text: `📍 *@${userNum} ربط بوتاً فرعياً بنجاح*\n> • يمكنك استخدام *.حذف-بوت* لفصله متى شئت.`,
-            mentions: [userJid],
-          })
-          .catch((e) => log.error(`[MANAGER] تعذّر إرسال رسالة النجاح: ${e.message}`));
-      }
-    }, 2000);
-
-    setTimeout(() => clearInterval(checkOnline), 80_000);
-
-    startSubbotConnection(id, sessionDir, phoneNumber, (code) => {
-      if (!settled) {
-        settled = true;
-        clearTimeout(timeout);
-        resolve(code);
-      }
-    }).catch((e) => {
-      if (!settled) {
-        settled = true;
-        clearTimeout(timeout);
-        clearTimeout(cleanupTimeout);
-        clearInterval(checkOnline);
-        reject(e);
-      }
-    });
-  });
-}
-
-export function launchAllSubbots() {
-  if (!fs.existsSync(SUBBOTS_DIR)) return;
-  const dirs = fs
-    .readdirSync(SUBBOTS_DIR, { withFileTypes: true })
-    .filter((e) => e.isDirectory())
-    .map((e) => e.name);
-
-  if (dirs.length === 0) return;
-
-  log.info(`[MANAGER] إعادة تشغيل ${dirs.length} بوت فرعي...`);
-  for (const id of dirs) {
-    const sessionDir = path.resolve(`${SUBBOTS_DIR}/${id}`);
-    if (isSessionRegistered(sessionDir)) {
-      launchSubbot(id);
-    } else {
-      log.warn(`[MANAGER] ${id} لم يكمل الاقتران — حذف جلسة يتيمة`);
-      fs.rmSync(sessionDir, { recursive: true, force: true });
-    }
-  }
-}
-
-export async function broadcastReaccionCanal({ canalJid, serverId, emoji, ventanaMs = 5000 }) {
-  const bots = getAllSockets().filter((s) => s && s.user);
-
-  const tasks = bots.map(async (s) => {
-    await new Promise((r) => setTimeout(r, Math.random() * ventanaMs));
-    await s.newsletterReactMessage(canalJid, serverId, emoji);
-  });
-
-  const results = await Promise.allSettled(tasks);
-
-  let ok = 0;
-  let fail = 0;
-  for (const r of results) {
-    if (r.status === "fulfilled") ok++;
-    else {
-      fail++;
-      log.error(`[MANAGER] فشل تفاعل بوت مع القناة: ${r.reason?.message}`);
-    }
-  }
-
-  return { ok, fail, total: bots.length };
-}
+  if (!fs.existsSync(sessionDir)) fs.mkdirSync(sessionDir,
