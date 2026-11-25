@@ -430,22 +430,6 @@ const htmlPage = `<!doctype html>
       display: none;
       margin: 0 auto;
     }
-    .sessions-list {
-      margin-top: 8px;
-      text-align: right;
-      font-size: 11px;
-      color: #fecaca;
-      max-height: 110px;
-      overflow-y: auto;
-    }
-    .session-item {
-      background: rgba(24, 24, 27, 0.65);
-      padding: 4px 7px;
-      border-radius: 6px;
-      margin-bottom: 4px;
-      display: flex;
-      justify-content: space-between;
-    }
   </style>
 </head>
 <body>
@@ -465,7 +449,6 @@ const htmlPage = `<!doctype html>
       <div class="qr-hint" id="qrHint">بانتظار توليد الباركود...</div>
       <img class="qr" id="qrImg" alt="QR Code" />
     </div>
-    <div class="sessions-list" id="sessionsList"></div>
   </div>
   <script>
     let mode = "code";
@@ -517,14 +500,6 @@ const htmlPage = `<!doctype html>
         } else {
           qi.style.display = "none";
           qh.style.display = "block";
-        }
-        const sl = document.getElementById("sessionsList");
-        if (Array.isArray(d.sessions) && d.sessions.length > 0) {
-          sl.innerHTML = d.sessions
-            .map(s => '<div class="session-item"><span>' + s.label + '</span><span>' + (s.connected ? 'نشط' : 'محفوظ') + '</span></div>')
-            .join("");
-        } else {
-          sl.innerHTML = "";
         }
       } catch (_) {}
     }
