@@ -172,11 +172,5 @@ export default {
     return true;
   },
 };
-```[cite: 2]
 
-### أوامر الرفع:
 
-```cmd
-git add "Famiglia/Corleone/مضاد/المراقبة.js"
-git commit -m "Resolve session PN or LID cleanly in monitor alerts"
-git push origin main
