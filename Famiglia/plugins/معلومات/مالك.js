@@ -7,7 +7,7 @@ export default {
   ownerOnly: false,
 
   async run({ sock, from, msg }) {
-    const ownerNum = '967735541558'
+    const ownerNum = '201279043894'
 
     if (!ownerNum) return
 
