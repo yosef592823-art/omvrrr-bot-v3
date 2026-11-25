@@ -184,20 +184,27 @@ async function startExtraNumberSession(phone) {
     }
   });
 
-  await new Promise((r) => setTimeout(r, 1200));
+  await new Promise((r) => setTimeout(r, 2500));
   if (typeof extraSock.requestPairingCode === "function") {
-    const rawCode = await extraSock.requestPairingCode(clean);
-    const formattedCode =
-      String(rawCode || "")
-        .replace(/[^A-Za-z0-9]/g, "")
-        .toUpperCase()
-        .match(/.{1,4}/g)
-        ?.join("-") || String(rawCode || "");
-    entry.pairingCode = formattedCode;
-    entry.status = `تم إنشاء الكود للرقم +${clean}`;
-    latestPairingCode = formattedCode;
-    statusText = `تم إنشاء الكود للرقم +${clean}`;
-    return formattedCode;
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      try {
+        const rawCode = await extraSock.requestPairingCode(clean);
+        const formattedCode =
+          String(rawCode || "")
+            .replace(/[^A-Za-z0-9]/g, "")
+            .toUpperCase()
+            .match(/.{1,4}/g)
+            ?.join("-") || String(rawCode || "");
+        entry.pairingCode = formattedCode;
+        entry.status = `تم إنشاء الكود للرقم +${clean}`;
+        latestPairingCode = formattedCode;
+        statusText = `تم إنشاء الكود للرقم +${clean}`;
+        return formattedCode;
+      } catch (err) {
+        if (attempt === 3) throw err;
+        await new Promise((r) => setTimeout(r, 2000));
+      }
+    }
   }
   throw new Error("تعذر طلب كود الاقتران لهذا الرقم");
 }
