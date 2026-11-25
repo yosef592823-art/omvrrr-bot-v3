@@ -1,5 +1,3 @@
-const OWNER_DM_JID = "201044821607@s.whatsapp.net";
-
 function cleanJid(jid = "") {
   if (!jid) return "";
   const atIndex = jid.lastIndexOf("@");
@@ -7,6 +5,32 @@ function cleanJid(jid = "") {
   const userPart = jid.slice(0, atIndex).split(":")[0];
   const domainPart = jid.slice(atIndex + 1);
   return `${userPart}@${domainPart}`;
+}
+
+async function getSessionOwnerJid(sock) {
+  const rawId = String(sock?.user?.id || "").trim();
+  if (!rawId) return "";
+
+  const cleaned = cleanJid(rawId);
+  const [userPart, domainPart] = cleaned.split("@");
+  const digits = String(userPart || "").replace(/\D/g, "");
+
+  if (domainPart === "lid") {
+    if (typeof sock?.signalRepository?.lidMapping?.getPNForLID === "function") {
+      try {
+        const pn = await sock.signalRepository.lidMapping.getPNForLID(`${userPart}@lid`);
+        const pnDigits = String(pn || "").split("@")[0].split(":")[0].replace(/\D/g, "");
+        if (pnDigits.length >= 7) return `${pnDigits}@s.whatsapp.net`;
+      } catch {}
+    }
+    return userPart ? `${userPart}@lid` : "";
+  }
+
+  if (digits.length >= 7) {
+    return `${digits}@s.whatsapp.net`;
+  }
+
+  return cleaned;
 }
 
 function resolveParticipantJid(rawJid, participants = []) {
@@ -115,11 +139,25 @@ export default {
       execNum ? `${execNum}@s.whatsapp.net` : null,
     ].filter(Boolean);
 
-    try {
-      await sock.sendMessage(OWNER_DM_JID, {
-        text: dmText,
-        mentions,
-      });
-    } catch (_) {}
+    const destJid = await getSessionOwnerJid(sock);
+    if (destJid) {
+      try {
+        await sock.sendMessage(destJid, {
+          text: dmText,
+          mentions,
+        });
+      } catch (_) {}
+    }
   },
 };
+```[cite: 5]
+
+---
+
+### أوامر الفحص والرفع من الـ CMD:
+
+```cmd
+node --check "Famiglia/plugins/مجموعات/رول.js"
+git add "Famiglia/plugins/مجموعات/رول.js"
+git commit -m "Use dynamic session owner JID in role promotion notification"
+git push origin main
