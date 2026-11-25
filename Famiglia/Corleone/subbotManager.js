@@ -4,6 +4,7 @@ import makeWASocket, {
   DisconnectReason,
   makeCacheableSignalKeyStore,
   fetchLatestBaileysVersion,
+  Browsers,
 } from "@whiskeysockets/baileys";
 import pino from "pino";
 import { mkdir } from "fs/promises";
@@ -25,12 +26,9 @@ let mainSock = null;
 
 const logger = pino({ level: "silent" });
 const PAIRING_TIMEOUT_MS = 60_000;
-// مهلة قصيرة قبل إعادة الاتصال بعد 515: الإعادة الفورية تُنتج مقبساً زومبياً.
 const RESTART_DELAY_MS = config.reconnectDelay;
-// كشف المقبس الزومبي بعد "الاتصال": مفتوح لكن الخادم لا يستجيب.
 const ZOMBIE_CHECK_DELAY_MS = 6000;
 
-// قفل في الذاكرة حتى لا يردّ أكثر من بوت على الأمر نفسه مرتين.
 const claimedCmds = new Set();
 
 export function claimOnce(msgId) {
@@ -82,13 +80,11 @@ export function registerMainBot(sock, label = "MAIN") {
     for (const old of db.getAllBots().filter((b) => b.isMain && b.jid !== jid)) {
       db.setBot(old.jid, { isMain: false, status: "offline" }, true);
     }
-    // force=true: صف قديم بـisMain:false كان يمنع ترقية البوت الرئيسي.
     db.setBot(jid, { label: labelFinal, jid, status, isMain: true, lid }, true);
     global.mainBotNum = jid.split("@")[0];
     return;
   }
 
-  // المعرّف مجهول حتى يُفتح المقبس — سجّله عند فتحه.
   sock.ev.on("connection.update", ({ connection }) => {
     if (connection !== "open") return;
     mainSock = sock;
@@ -106,7 +102,6 @@ export function registerMainBot(sock, label = "MAIN") {
     const labelFinalNow = !esLabelGenerico(existingNow?.label) ? existingNow.label : label;
 
     activeBots.set("main", { label: labelFinalNow, jid: currentJid, status: "online", isMain: true, lid: currentLid });
-    // force=true: صف قديم بـisMain:false كان يمنع ترقية البوت الرئيسي.
     db.setBot(currentJid, { label: labelFinalNow, jid: currentJid, status: "online", isMain: true, lid: currentLid }, true);
     global.mainBotNum = currentJid.split("@")[0];
   });
@@ -123,12 +118,6 @@ export function getAllSockets() {
   return list;
 }
 
-/**
- * يُعيد المقبس الحيّ لنفس الرقم.
- *
- * بعد إعادة الاتصال ينشأ مقبس جديد ويُترك القديم مغلقاً؛ فالمقبس المُمرَّر إلى
- * handleMessage قد لا يعود صالحاً للإرسال (يفشل بـ428 "Connection Closed").
- */
 export function getLiveSock(sock) {
   if (!sock) return sock;
   if (sock.isOpen) return sock;
@@ -234,12 +223,11 @@ async function startSubbotConnection(id, sessionDir, phoneNumber = null, onCode 
       },
       printQRInTerminal: false,
       logger,
-      browser: ["Ubuntu", "Chrome", "20.0.04"],
+      browser: Browsers.ubuntu("Chrome"),
       syncFullHistory: false,
       markOnlineOnConnect: false,
       generateHighQualityLinkPreview: false,
       connectTimeoutMs: 60000,
-      // مُهلة كشف الانقطاع = هذه القيمة + 5ث (الافتراضي في المكتبة 30000).
       keepAliveIntervalMs: 30000,
       retryRequestDelayMs: 3000,
       defaultQueryTimeoutMs: 60000,
@@ -249,44 +237,61 @@ async function startSubbotConnection(id, sessionDir, phoneNumber = null, onCode 
       closeDb();
     } catch {}
     log.error(`[${id}] فشل إنشاء الاتصال: ${e.message}`);
+    if (onCode && _attempt < 2) {
+      await new Promise((r) => setTimeout(r, 2000));
+      return startSubbotConnection(id, sessionDir, phoneNumber, onCode, _attempt + 1);
+    }
     setTimeout(() => startSubbotConnection(id, sessionDir, phoneNumber, onCode, _attempt + 1), backoffDelay(_attempt));
     return;
   }
 
   sockets.set(id, { sock, closeDb });
-  // وسم النوع + حالة الفتح: plugins تفحص isMainBot لتمييز الرئيسي من الفرعي.
   sock.isMainBot = false;
   attachSocketState(sock);
   registerGroupCacheEvents(sock);
   registerAntifeatures(sock, id.toUpperCase());
-  // الفرعية تحتاج sendButtonMessage أيضاً (الأوامر التفاعلية)، وحماية 428.
   initButtons(sock);
   makeSendResilient(sock);
 
   if (useCode) {
-    await new Promise((r) => setTimeout(r, 3000));
-    try {
-      let code = await sock.requestPairingCode(phoneNumber.replace(/\D/g, ""));
-      code = code?.match(/.{1,4}/g)?.join("-") || code;
-      onCode?.(code);
-
-      pairingTimer = setTimeout(() => {
-        if (!connected) {
-          updateBotStatus(id, { status: "pairing_timeout" });
-          log.warn(`[MANAGER] البوت الفرعي ${id} لم يُدخل الرمز في الوقت المحدد`);
-          try {
-            sock.end(new Error("pairing_timeout"));
-          } catch {}
-          removeSubbot(id);
-        }
-      }, PAIRING_TIMEOUT_MS);
-    } catch (e) {
-      log.error(`[${id}] تعذّر طلب الرمز: ${e.message}`);
+    await new Promise((r) => setTimeout(r, 2500));
+    const cleanPhone = String(phoneNumber || "").replace(/\D/g, "");
+    let codeRequested = false;
+    for (let attempt = 1; attempt <= 3; attempt++) {
       try {
-        closeDb();
-      } catch {}
-      sockets.delete(id);
-      return;
+        let code = await sock.requestPairingCode(cleanPhone);
+        code = String(code || "").replace(/[^0-9A-Za-z]/g, "").toUpperCase();
+        code = code.match(/.{1,4}/g)?.join("-") || code;
+        if (!code) throw new Error("لم يتم إرجاع كود");
+        codeRequested = true;
+        onCode?.(code);
+
+        pairingTimer = setTimeout(() => {
+          if (!connected) {
+            updateBotStatus(id, { status: "pairing_timeout" });
+            log.warn(`[MANAGER] البوت الفرعي ${id} لم يُدخل الرمز في الوقت المحدد`);
+            try {
+              sock.end(new Error("pairing_timeout"));
+            } catch {}
+            removeSubbot(id);
+          }
+        }, PAIRING_TIMEOUT_MS);
+        break;
+      } catch (e) {
+        if (attempt === 3) {
+          log.error(`[${id}] تعذّر طلب الرمز: ${e.message}`);
+          try {
+            closeDb();
+          } catch {}
+          sockets.delete(id);
+          if (onCode) throw e;
+          return;
+        }
+        await new Promise((r) => setTimeout(r, 2000));
+      }
+    }
+    if (!codeRequested && onCode) {
+      throw new Error("تعذر توليد كود الاقتران");
     }
   }
 
@@ -311,8 +316,6 @@ async function startSubbotConnection(id, sessionDir, phoneNumber = null, onCode 
       });
       await flushPending();
 
-      // المقبس الزومبي: "متصل" لكنه لا يستقبل أي رسالة — أعد الاتصال فوراً
-      // بدل انتظار 408 بعد ~50 ثانية.
       clearTimeout(zombieTimer);
       zombieTimer = setTimeout(() => {
         if (!connected || sock.isOpen === false) return;
@@ -355,9 +358,6 @@ async function startSubbotConnection(id, sessionDir, phoneNumber = null, onCode 
         return;
       }
 
-      // احفظ المفاتيح وابدأ ميزانية المحاولات من جديد بعد ربط ناجح.
-      // مهلة قصيرة قبل إعادة الاتصال: الإعادة الفورية بعد 515 تُنتج مقبساً
-      // "مفتوحاً" لا يستقبل رسائل (زومبي) يُسقَط لاحقاً بـ408.
       if (code === DisconnectReason.restartRequired) {
         setTimeout(() => startSubbotConnection(id, sessionDir, null, null, 0), RESTART_DELAY_MS);
         return;
@@ -374,7 +374,6 @@ async function startSubbotConnection(id, sessionDir, phoneNumber = null, onCode 
     for (const msg of messages) {
       if (!msg.message) continue;
       if (msg.key?.remoteJid === "status@broadcast") continue;
-      // مجموعات فقط: لا تُخزَّن ولا تُعالَج رسائل الخاص إطلاقاً.
       if (config.groupsOnly && !msg.key?.remoteJid?.endsWith("@g.us")) continue;
       if (!connected) {
         pendingMessages.push(msg);
@@ -405,7 +404,16 @@ export async function requestSubbotCode(id, phoneNumber, sock, from) {
   if (sockets.has(id)) removeSubbot(id);
 
   return new Promise((resolve, reject) => {
-    const timeout = setTimeout(() => reject(new Error("انتهت مهلة انتظار الرمز")), 15000);
+    let settled = false;
+    let sentSuccess = false;
+
+    const timeout = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        clearInterval(checkOnline);
+        reject(new Error("انتهت مهلة انتظار الرمز"));
+      }
+    }, 30000);
 
     const cleanupTimeout = setTimeout(() => {
       const bot = activeBots.get(id);
@@ -413,20 +421,12 @@ export async function requestSubbotCode(id, phoneNumber, sock, from) {
         log.warn(`[MANAGER] البوت الفرعي ${id} لم يتصل — حذف`);
         removeSubbot(id);
       }
-    }, 70_000);
-
-    startSubbotConnection(id, sessionDir, phoneNumber, (code) => {
-      clearTimeout(timeout);
-      resolve(code);
-    }).catch((e) => {
-      clearTimeout(timeout);
-      clearTimeout(cleanupTimeout);
-      reject(e);
-    });
+    }, 75_000);
 
     const checkOnline = setInterval(() => {
       const bot = activeBots.get(id);
-      if (bot?.status === "online") {
+      if (bot?.status === "online" && !sentSuccess) {
+        sentSuccess = true;
         clearInterval(checkOnline);
         clearTimeout(cleanupTimeout);
         const userNum = id.replace("sub_", "");
@@ -440,7 +440,23 @@ export async function requestSubbotCode(id, phoneNumber, sock, from) {
       }
     }, 2000);
 
-    setTimeout(() => clearInterval(checkOnline), 75_000);
+    setTimeout(() => clearInterval(checkOnline), 80_000);
+
+    startSubbotConnection(id, sessionDir, phoneNumber, (code) => {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timeout);
+        resolve(code);
+      }
+    }).catch((e) => {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timeout);
+        clearTimeout(cleanupTimeout);
+        clearInterval(checkOnline);
+        reject(e);
+      }
+    });
   });
 }
 
@@ -465,10 +481,6 @@ export function launchAllSubbots() {
   }
 }
 
-/**
- * يتفاعل مع رسالة القناة من كل بوت حيّ، موزّعة عشوائياً داخل
- * النافذة حتى لا تصطدم كلها بالواجهة في اللحظة نفسها.
- */
 export async function broadcastReaccionCanal({ canalJid, serverId, emoji, ventanaMs = 5000 }) {
   const bots = getAllSockets().filter((s) => s && s.user);
 
