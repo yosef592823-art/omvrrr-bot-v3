@@ -25,7 +25,7 @@ const sockets = new Map();
 let mainSock = null;
 
 const logger = pino({ level: "silent" });
-const PAIRING_TIMEOUT_MS = 60_000;
+const PAIRING_TIMEOUT_MS = 120_000;
 const RESTART_DELAY_MS = config.reconnectDelay;
 const ZOMBIE_CHECK_DELAY_MS = 6000;
 
@@ -42,6 +42,34 @@ function backoffDelay(attempt) {
   const base = 5000;
   const capped = Math.min(60_000, base * Math.pow(1.6, Math.min(attempt, 8)));
   return capped + Math.random() * 1500;
+}
+
+function deleteSessionFolder(id) {
+  const sessionDir = path.resolve(SUBBOTS_DIR, id);
+  if (fs.existsSync(sessionDir)) {
+    fs.rmSync(sessionDir, { recursive: true, force: true });
+    log.warn(`[MANAGER] تم حذف مجلد الجلسة ${id} تلقائياً`);
+  }
+}
+
+function isFatalSessionClose(code, err) {
+  const statusCode = Number(code ?? err?.output?.statusCode ?? err?.data?.statusCode ?? 0);
+  if (
+    statusCode === DisconnectReason.loggedOut ||
+    statusCode === DisconnectReason.badSession ||
+    statusCode === 401 ||
+    statusCode === 403 ||
+    statusCode === 405
+  ) {
+    return true;
+  }
+  const msg = String(err?.message || err?.output?.payload?.message || "").toLowerCase();
+  return (
+    msg.includes("logged out") ||
+    msg.includes("device_removed") ||
+    msg.includes("not logged in") ||
+    msg.includes("session") && msg.includes("invalid")
+  );
 }
 
 function isSessionRegistered(sessionDir) {
@@ -177,27 +205,23 @@ export function removeSubbot(id) {
   if (botData?.jid) db.deleteBot(botData.jid);
   db.deleteBot(id);
 
-  const sessionDir = `${SUBBOTS_DIR}/${id}`;
-  if (fs.existsSync(sessionDir)) {
-    fs.rmSync(sessionDir, { recursive: true, force: true });
-    log.warn(`[MANAGER] حُذفت جلسة ${id} بالكامل`);
-  }
+  deleteSessionFolder(id);
 }
 
 function handleSockExit(id) {
   sockets.delete(id);
-  const sessionDir = `${SUBBOTS_DIR}/${id}`;
+  const sessionDir = path.resolve(SUBBOTS_DIR, id);
 
   if (isSessionRegistered(sessionDir)) {
     log.info(`[MANAGER] إعادة تشغيل البوت الفرعي ${id} بعد لحظات...`);
     setTimeout(() => launchSubbot(id), 5000 + Math.random() * 1500);
   } else {
-    log.warn(`[MANAGER] ${id} لم يكمل الاقتران — حذف الجلسة`);
+    log.warn(`[MANAGER] ${id} لم يكمل الاقتران أو أُلغيت الجلسة — حذف السيشن تلقائياً`);
     const botData = activeBots.get(id);
     activeBots.delete(id);
     if (botData?.jid) db.deleteBot(botData.jid);
     db.deleteBot(id);
-    if (fs.existsSync(sessionDir)) fs.rmSync(sessionDir, { recursive: true, force: true });
+    deleteSessionFolder(id);
   }
 }
 
@@ -210,9 +234,27 @@ async function startSubbotConnection(id, sessionDir, phoneNumber = null, onCode 
 
   let sock;
   let connected = false;
+  let sessionPurged = false;
   const pendingMessages = [];
   let pairingTimer = null;
   let zombieTimer = null;
+
+  function purgeSubbotSession(reasonText = "انتهاء أو إلغاء الجلسة") {
+    if (sessionPurged) return;
+    sessionPurged = true;
+    clearPairingTimer();
+    clearTimeout(zombieTimer);
+    try {
+      closeDb?.();
+    } catch {}
+    sockets.delete(id);
+    const botData = activeBots.get(id);
+    activeBots.delete(id);
+    if (botData?.jid) db.deleteBot(botData.jid);
+    db.deleteBot(id);
+    deleteSessionFolder(id);
+    log.warn(`[MANAGER] تم مسح سيشن ${id} تلقائياً (${reasonText})`);
+  }
 
   function clearPairingTimer() {
     if (pairingTimer) {
@@ -234,11 +276,11 @@ async function startSubbotConnection(id, sessionDir, phoneNumber = null, onCode 
       },
       printQRInTerminal: false,
       logger,
-      browser: Browsers.ubuntu("Chrome"),
+      browser: Browsers.macOS("Desktop"),
       syncFullHistory: false,
-      markOnlineOnConnect: false,
+      markOnlineOnConnect: true,
       generateHighQualityLinkPreview: false,
-      connectTimeoutMs: 45000,
+      connectTimeoutMs: 60000,
       keepAliveIntervalMs: 30000,
       retryRequestDelayMs: 2500,
       defaultQueryTimeoutMs: 25000,
@@ -254,8 +296,13 @@ async function startSubbotConnection(id, sessionDir, phoneNumber = null, onCode 
       await new Promise((r) => setTimeout(r, 1500));
       return startSubbotConnection(id, sessionDir, phoneNumber, onCode, _attempt + 1);
     }
+    if (!isSessionRegistered(sessionDir)) {
+      purgeSubbotSession("فشل إنشاء اتصال الجلسة غير المسجلة");
+    }
     if (onCode) throw e;
-    setTimeout(() => startSubbotConnection(id, sessionDir, phoneNumber, onCode, _attempt + 1), backoffDelay(_attempt));
+    if (isSessionRegistered(sessionDir)) {
+      setTimeout(() => startSubbotConnection(id, sessionDir, phoneNumber, onCode, _attempt + 1), backoffDelay(_attempt));
+    }
     return;
   }
 
@@ -268,14 +315,14 @@ async function startSubbotConnection(id, sessionDir, phoneNumber = null, onCode 
   makeSendResilient(sock);
 
   if (useCode) {
-    await new Promise((r) => setTimeout(r, 1500));
+    await new Promise((r) => setTimeout(r, 3000));
     const cleanPhone = String(phoneNumber || "").replace(/\D/g, "");
     let lastErr = null;
     for (let attempt = 1; attempt <= 2; attempt++) {
       try {
         let code = await Promise.race([
           sock.requestPairingCode(cleanPhone),
-          new Promise((_, reject) => setTimeout(() => reject(new Error("تأخر رد خادم واتساب في إرسال الكود")), 12000)),
+          new Promise((_, reject) => setTimeout(() => reject(new Error("تأخر رد خادم واتساب في إرسال الكود")), 15000)),
         ]);
         code = String(code || "").replace(/[^0-9A-Za-z]/g, "").toUpperCase();
         code = code.match(/.{1,4}/g)?.join("-") || code;
@@ -285,11 +332,11 @@ async function startSubbotConnection(id, sessionDir, phoneNumber = null, onCode 
         pairingTimer = setTimeout(() => {
           if (!connected) {
             updateBotStatus(id, { status: "pairing_timeout" });
-            log.warn(`[MANAGER] البوت الفرعي ${id} لم يُدخل الرمز في الوقت المحدد`);
+            log.warn(`[MANAGER] البوت الفرعي ${id} لم يُدخل الرمز في الوقت المحدد — حذف السيشن`);
             try {
               sock.end(new Error("pairing_timeout"));
             } catch {}
-            removeSubbot(id);
+            purgeSubbotSession("انتهاء مهلة كود الربط");
           }
         }, PAIRING_TIMEOUT_MS);
         lastErr = null;
@@ -301,10 +348,7 @@ async function startSubbotConnection(id, sessionDir, phoneNumber = null, onCode 
     }
     if (lastErr) {
       log.error(`[${id}] تعذّر طلب الرمز: ${lastErr.message}`);
-      try {
-        closeDb();
-      } catch {}
-      sockets.delete(id);
+      purgeSubbotSession("تعذّر إصدار كود الربط");
       if (onCode) throw lastErr;
       return;
     }
@@ -352,24 +396,27 @@ async function startSubbotConnection(id, sessionDir, phoneNumber = null, onCode 
       clearPairingTimer();
       clearTimeout(zombieTimer);
       sock.markClosed?.();
-      const code = lastDisconnect?.error?.output?.statusCode;
+
+      const err = lastDisconnect?.error;
+      const code = err?.output?.statusCode ?? err?.data?.statusCode;
       updateBotStatus(id, { status: "offline", jid: "" });
       try {
         closeDb();
       } catch {}
       sockets.delete(id);
 
-      if (code === DisconnectReason.loggedOut) {
-        log.warn(`[MANAGER] البوت الفرعي ${id} سجّل الخروج — حذف...`);
-        removeSubbot(id);
+      if (isFatalSessionClose(code, err)) {
+        purgeSubbotSession(`تسجيل خروج أو إلغاء الجلسة (${code || "loggedOut"})`);
         return;
       }
 
-      if (code === DisconnectReason.connectionReplaced) return;
+      if (code === DisconnectReason.connectionReplaced) {
+        purgeSubbotSession("استبدال الجلسة أو إلغاء الربط");
+        return;
+      }
 
-      if (code === DisconnectReason.badSession || code === 403) {
-        log.warn(`[MANAGER] جلسة ${id} تالفة أو محظورة — حذف...`);
-        removeSubbot(id);
+      if (!isSessionRegistered(sessionDir)) {
+        purgeSubbotSession("الجلسة غير مسجلة وتم إغلاق الاتصال");
         return;
       }
 
@@ -402,8 +449,11 @@ async function startSubbotConnection(id, sessionDir, phoneNumber = null, onCode 
 export function launchSubbot(id) {
   if (sockets.has(id)) return;
 
-  const sessionDir = path.resolve(`${SUBBOTS_DIR}/${id}`);
-  if (!fs.existsSync(sessionDir)) fs.mkdirSync(sessionDir, { recursive: true });
+  const sessionDir = path.resolve(SUBBOTS_DIR, id);
+  if (!isSessionRegistered(sessionDir)) {
+    deleteSessionFolder(id);
+    return;
+  }
 
   log.info(`[MANAGER] تشغيل البوت الفرعي: ${id}`);
 
@@ -414,7 +464,7 @@ export function launchSubbot(id) {
 }
 
 export async function requestSubbotCode(id, phoneNumber, sock, from) {
-  const sessionDir = path.resolve(`${SUBBOTS_DIR}/${id}`);
+  const sessionDir = path.resolve(SUBBOTS_DIR, id);
   if (!fs.existsSync(sessionDir)) fs.mkdirSync(sessionDir, { recursive: true });
   if (sockets.has(id)) removeSubbot(id);
 
@@ -426,17 +476,18 @@ export async function requestSubbotCode(id, phoneNumber, sock, from) {
       if (!settled) {
         settled = true;
         clearInterval(checkOnline);
+        removeSubbot(id);
         reject(new Error("انتهت مهلة انتظار الرمز من واتساب"));
       }
-    }, 20000);
+    }, 40000);
 
     const cleanupTimeout = setTimeout(() => {
       const bot = activeBots.get(id);
       if (!bot || bot.status !== "online") {
-        log.warn(`[MANAGER] البوت الفرعي ${id} لم يتصل — حذف`);
+        log.warn(`[MANAGER] البوت الفرعي ${id} لم يتصل — حذف السيشن تلقائياً`);
         removeSubbot(id);
       }
-    }, 75_000);
+    }, 130_000);
 
     const checkOnline = setInterval(() => {
       const bot = activeBots.get(id);
@@ -455,7 +506,7 @@ export async function requestSubbotCode(id, phoneNumber, sock, from) {
       }
     }, 2000);
 
-    setTimeout(() => clearInterval(checkOnline), 80_000);
+    setTimeout(() => clearInterval(checkOnline), 135_000);
 
     startSubbotConnection(id, sessionDir, phoneNumber, (code) => {
       if (!settled) {
@@ -469,6 +520,7 @@ export async function requestSubbotCode(id, phoneNumber, sock, from) {
         clearTimeout(timeout);
         clearTimeout(cleanupTimeout);
         clearInterval(checkOnline);
+        removeSubbot(id);
         reject(e);
       }
     });
@@ -486,12 +538,12 @@ export function launchAllSubbots() {
 
   log.info(`[MANAGER] إعادة تشغيل ${dirs.length} بوت فرعي...`);
   for (const id of dirs) {
-    const sessionDir = path.resolve(`${SUBBOTS_DIR}/${id}`);
+    const sessionDir = path.resolve(SUBBOTS_DIR, id);
     if (isSessionRegistered(sessionDir)) {
       launchSubbot(id);
     } else {
       log.warn(`[MANAGER] ${id} لم يكمل الاقتران — حذف جلسة يتيمة`);
-      fs.rmSync(sessionDir, { recursive: true, force: true });
+      deleteSessionFolder(id);
     }
   }
 }
@@ -512,9 +564,4 @@ export async function broadcastReaccionCanal({ canalJid, serverId, emoji, ventan
     if (r.status === "fulfilled") ok++;
     else {
       fail++;
-      log.error(`[MANAGER] فشل تفاعل بوت مع القناة: ${r.reason?.message}`);
-    }
-  }
-
-  return { ok, fail, total: bots.length };
-}
+      log.error(
