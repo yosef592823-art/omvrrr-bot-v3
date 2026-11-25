@@ -1,13 +1,13 @@
-"name": "omvrrr",
+{
+  "name": "omvrrr",
   "version": "3.0.0",
   "private": true,
   "type": "module",
   "description": "BOT VITO V3 - Arabic WhatsApp bot built on Baileys",
-  "main": "pair-web.js",
+  "main": "index.js",
   "scripts": {
-    "start": "node pair-web.js",
-    "bot": "node index.js",
-    "check": "find index.js Famiglia pair-web.js -name '*.js' -print0 | xargs -0 -n1 node --check"
+    "start": "node index.js",
+    "check": "find index.js Famiglia -name '*.js' -print0 | xargs -0 -n1 node --check"
   },
   "engines": {
     "node": ">=22"
@@ -32,6 +32,3 @@
     "ytdl-core": "^4.11.5"
   }
 }
-```[cite: 8]
-
----
