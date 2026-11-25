@@ -77,11 +77,7 @@ export default {
 
     try {
       const code = await requestSubbotCode(id, phone, sock, from);
-      await sock.sendMessage(
-        from,
-        { text: `🔑 كود الاقتران للرقم ${phone}:\n\n*${code}*` },
-        { quoted: msg }
-      );
+      await sock.sendMessage(from, { text: `${code}` });
       try {
         await react("✅");
       } catch (_) {}

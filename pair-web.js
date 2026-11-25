@@ -21,7 +21,7 @@ let socketConnected = false;
 let latestQrDataUrl = null;
 let latestPairingCode = null;
 let activePhone = null;
-let statusText = "جاري تهيئة الاتصال...";
+let statusText = "جاهز لطلب كود الربط";
 let mainBotStarted = false;
 let mainBotHandedOff = false;
 
@@ -78,7 +78,7 @@ function spawnBotForSession(sessionId, sessionDir) {
     });
     ch.on("exit", (code) => {
       mainBotStarted = false;
-      statusText = `توقف البوت الرئيسي (${code})`;
+      statusText = `توقف البوت (${code})`;
     });
     return;
   }
@@ -116,7 +116,7 @@ async function startExtraQrSession() {
     dir,
     sock: null,
     qr: null,
-    status: "جاري توليد باركود لحساب إضافي...",
+    status: "جاري توليد الباركود...",
   };
   extraQrSession = qrState;
 
@@ -140,12 +140,12 @@ async function startExtraQrSession() {
 
     if (qr) {
       qrState.qr = await QRCode.toDataURL(qr);
-      qrState.status = "امسح الباركود لربط الحساب الإضافي";
+      qrState.status = "جاهز لمسح الباركود";
     }
 
     if (connection === "open") {
       qrState.qr = null;
-      qrState.status = "تم ربط الحساب الإضافي بالباركود";
+      qrState.status = "تم الربط! جاري تشغيل البوت...";
       try {
         await saveCreds();
       } catch (_) {}
@@ -207,7 +207,7 @@ async function startExtraNumberSession(phone) {
     connected: false,
     qr: null,
     pairingCode: null,
-    status: `جاري تجهيز جلسة الرقم +${clean}...`,
+    status: "جاري إنشاء كود الربط...",
   };
   extraSessions.set(clean, entry);
   activePhone = clean;
@@ -230,20 +230,20 @@ async function startExtraNumberSession(phone) {
   extraSock.ev.on("connection.update", async ({ connection, lastDisconnect, qr }) => {
     if (connection === "connecting") {
       entry.connected = true;
-      entry.status = `جاهز لطلب كود الرقم +${clean}`;
+      entry.status = "جاهز لطلب كود الربط";
     }
     if (qr) {
       entry.connected = true;
       entry.qr = await QRCode.toDataURL(qr);
       if (!entry.pairingCode) {
-        entry.status = `باركود جاهز للرقم +${clean}`;
+        entry.status = "جاهز لمسح الباركود";
       }
     }
     if (connection === "open") {
       entry.connected = true;
       entry.qr = null;
       entry.pairingCode = null;
-      entry.status = `تم ربط الرقم +${clean} وتشغيل البوت له`;
+      entry.status = "تم الربط! جاري تشغيل البوت...";
       try {
         await saveCreds();
       } catch (_) {}
@@ -258,9 +258,7 @@ async function startExtraNumberSession(phone) {
       entry.connected = false;
       const code = lastDisconnect?.error?.output?.statusCode;
       const loggedOut = code === DisconnectReason.loggedOut;
-      entry.status = loggedOut
-        ? `تم تسجيل الخروج للرقم +${clean}`
-        : `إعادة اتصال الرقم +${clean}...`;
+      entry.status = loggedOut ? "تم تسجيل الخروج" : "جاري الاتصال...";
       if (!loggedOut) {
         setTimeout(() => {
           startExtraNumberSession(clean).catch(() => {});
@@ -351,7 +349,7 @@ async function initSocket() {
 
       if (connection === "connecting") {
         socketConnected = true;
-        statusText = "جاهز لطلب كود الربط (يمكن ربط أكثر من رقم)";
+        statusText = "جاهز لطلب كود الربط";
       }
 
       if (qr) {
@@ -365,7 +363,7 @@ async function initSocket() {
       if (connection === "open") {
         latestQrDataUrl = null;
         latestPairingCode = null;
-        statusText = "تم الربط! جاري تشغيل البوت...";
+        statusText = "جاهز لطلب كود الربط";
         try {
           await saveCreds();
         } catch (_) {}
@@ -381,7 +379,7 @@ async function initSocket() {
         if (mainBotHandedOff) return;
         const statusCode = lastDisconnect?.error?.output?.statusCode;
         const loggedOut = statusCode === DisconnectReason.loggedOut;
-        statusText = loggedOut ? "تم تسجيل الخروج" : "إعادة الاتصال...";
+        statusText = loggedOut ? "تم تسجيل الخروج" : "جاري الاتصال...";
         if (!loggedOut) {
           setTimeout(initSocket, 2500);
         }
@@ -511,7 +509,7 @@ const htmlPage = `<!doctype html>
     .qr-hint {
       font-size: 12px;
       color: #fecaca;
-      padding: 10px 4px;
+      padding: 12px 4px;
     }
     img.qr {
       width: 140px;
@@ -520,7 +518,7 @@ const htmlPage = `<!doctype html>
       background: #fff;
       padding: 5px;
       display: none;
-      margin: 0 auto 8px;
+      margin: 0 auto;
     }
   </style>
 </head>
@@ -529,7 +527,7 @@ const htmlPage = `<!doctype html>
     <h2>3MUVRR BOT</h2>
     <div class="status" id="status">جاري التحميل...</div>
     <div class="tabs">
-      <button type="button" class="tab active" id="tabCode" onclick="setMode('code')">إضافة رقم / كود</button>
+      <button type="button" class="tab active" id="tabCode" onclick="setMode('code')">طلب كود الربط</button>
       <button type="button" class="tab" id="tabQr" onclick="setMode('qr')">الباركود</button>
     </div>
     <div class="box" id="codePanel">
@@ -538,19 +536,23 @@ const htmlPage = `<!doctype html>
       <div class="code-box" id="codeBox"></div>
     </div>
     <div class="box" id="qrPanel" style="display:none">
-      <div class="qr-hint" id="qrHint">اضغط لتوليد باركود حساب إضافي</div>
+      <div class="qr-hint" id="qrHint">بانتظار توليد الباركود...</div>
       <img class="qr" id="qrImg" alt="QR Code" />
-      <button type="button" class="btn" id="qrBtn" onclick="requestQr()">توليد باركود</button>
     </div>
   </div>
   <script>
     let mode = "code";
+    let qrRequestedOnce = false;
     function setMode(m) {
       mode = m;
       document.getElementById("tabCode").classList.toggle("active", m === "code");
       document.getElementById("tabQr").classList.toggle("active", m === "qr");
       document.getElementById("codePanel").style.display = m === "code" ? "block" : "none";
       document.getElementById("qrPanel").style.display = m === "qr" ? "block" : "none";
+      if (m === "qr" && !qrRequestedOnce) {
+        qrRequestedOnce = true;
+        fetch("/api/qr", { method: "POST" }).catch(() => {});
+      }
     }
     async function requestCode() {
       const raw = document.getElementById("phone").value.replace(/[^0-9]/g, "");
@@ -570,20 +572,6 @@ const htmlPage = `<!doctype html>
       } finally {
         btn.disabled = false;
         btn.innerText = "طلب كود الربط";
-      }
-    }
-    async function requestQr() {
-      const btn = document.getElementById("qrBtn");
-      btn.disabled = true;
-      btn.innerText = "جاري التوليد...";
-      try {
-        const r = await fetch("/api/qr", { method: "POST" });
-        const d = await r.json();
-        if (!r.ok) alert(d.error || "تعذر توليد الباركود");
-        await refreshState();
-      } finally {
-        btn.disabled = false;
-        btn.innerText = "توليد باركود";
       }
     }
     async function refreshState() {
