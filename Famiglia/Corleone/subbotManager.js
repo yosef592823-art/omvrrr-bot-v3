@@ -403,4 +403,118 @@ export function launchSubbot(id) {
   if (sockets.has(id)) return;
 
   const sessionDir = path.resolve(`${SUBBOTS_DIR}/${id}`);
-  if (!fs.existsSync(sessionDir)) fs.mkdirSync(sessionDir,
+  if (!fs.existsSync(sessionDir)) fs.mkdirSync(sessionDir, { recursive: true });
+
+  log.info(`[MANAGER] تشغيل البوت الفرعي: ${id}`);
+
+  startSubbotConnection(id, sessionDir).catch((e) => {
+    log.error(`[MANAGER] خطأ في تشغيل ${id}: ${e.message}`);
+    handleSockExit(id);
+  });
+}
+
+export async function requestSubbotCode(id, phoneNumber, sock, from) {
+  const sessionDir = path.resolve(`${SUBBOTS_DIR}/${id}`);
+  if (!fs.existsSync(sessionDir)) fs.mkdirSync(sessionDir, { recursive: true });
+  if (sockets.has(id)) removeSubbot(id);
+
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let sentSuccess = false;
+
+    const timeout = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        clearInterval(checkOnline);
+        reject(new Error("انتهت مهلة انتظار الرمز من واتساب"));
+      }
+    }, 20000);
+
+    const cleanupTimeout = setTimeout(() => {
+      const bot = activeBots.get(id);
+      if (!bot || bot.status !== "online") {
+        log.warn(`[MANAGER] البوت الفرعي ${id} لم يتصل — حذف`);
+        removeSubbot(id);
+      }
+    }, 75_000);
+
+    const checkOnline = setInterval(() => {
+      const bot = activeBots.get(id);
+      if (bot?.status === "online" && !sentSuccess) {
+        sentSuccess = true;
+        clearInterval(checkOnline);
+        clearTimeout(cleanupTimeout);
+        const userNum = id.replace("sub_", "");
+        const userJid = bot.jid || `${userNum}@s.whatsapp.net`;
+        sock
+          .sendMessage(from, {
+            text: `📍 *@${userNum} ربط بوتاً فرعياً بنجاح*\n> • يمكنك استخدام *.حذف-بوت* لفصله متى شئت.`,
+            mentions: [userJid],
+          })
+          .catch((e) => log.error(`[MANAGER] تعذّر إرسال رسالة النجاح: ${e.message}`));
+      }
+    }, 2000);
+
+    setTimeout(() => clearInterval(checkOnline), 80_000);
+
+    startSubbotConnection(id, sessionDir, phoneNumber, (code) => {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timeout);
+        resolve(code);
+      }
+    }).catch((e) => {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timeout);
+        clearTimeout(cleanupTimeout);
+        clearInterval(checkOnline);
+        reject(e);
+      }
+    });
+  });
+}
+
+export function launchAllSubbots() {
+  if (!fs.existsSync(SUBBOTS_DIR)) return;
+  const dirs = fs
+    .readdirSync(SUBBOTS_DIR, { withFileTypes: true })
+    .filter((e) => e.isDirectory())
+    .map((e) => e.name);
+
+  if (dirs.length === 0) return;
+
+  log.info(`[MANAGER] إعادة تشغيل ${dirs.length} بوت فرعي...`);
+  for (const id of dirs) {
+    const sessionDir = path.resolve(`${SUBBOTS_DIR}/${id}`);
+    if (isSessionRegistered(sessionDir)) {
+      launchSubbot(id);
+    } else {
+      log.warn(`[MANAGER] ${id} لم يكمل الاقتران — حذف جلسة يتيمة`);
+      fs.rmSync(sessionDir, { recursive: true, force: true });
+    }
+  }
+}
+
+export async function broadcastReaccionCanal({ canalJid, serverId, emoji, ventanaMs = 5000 }) {
+  const bots = getAllSockets().filter((s) => s && s.user);
+
+  const tasks = bots.map(async (s) => {
+    await new Promise((r) => setTimeout(r, Math.random() * ventanaMs));
+    await s.newsletterReactMessage(canalJid, serverId, emoji);
+  });
+
+  const results = await Promise.allSettled(tasks);
+
+  let ok = 0;
+  let fail = 0;
+  for (const r of results) {
+    if (r.status === "fulfilled") ok++;
+    else {
+      fail++;
+      log.error(`[MANAGER] فشل تفاعل بوت مع القناة: ${r.reason?.message}`);
+    }
+  }
+
+  return { ok, fail, total: bots.length };
+}
