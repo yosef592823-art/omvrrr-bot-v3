@@ -33,6 +33,14 @@ function sanitizePhone(input) {
   return String(input || "").replace(/[^0-9]/g, "");
 }
 
+function formatPairingCode(rawCode) {
+  const cleaned = String(rawCode || "")
+    .replace(/[^A-Za-z0-9]/g, "")
+    .toUpperCase();
+  if (!cleaned) return "";
+  return cleaned.match(/.{1,4}/g)?.join("-") || cleaned;
+}
+
 function listSavedNumbers() {
   const numbers = [];
   try {
@@ -127,7 +135,7 @@ async function startExtraQrSession() {
     version,
     auth: state,
     printQRInTerminal: false,
-    browser: Browsers.ubuntu("Chrome"),
+    browser: Browsers.macOS("Desktop"),
     markOnlineOnConnect: false,
     syncFullHistory: false,
   });
@@ -207,6 +215,7 @@ async function startExtraNumberSession(phone) {
     connected: false,
     qr: null,
     pairingCode: null,
+    waitingPairingInput: false,
     status: "جاري إنشاء كود الربط...",
   };
   extraSessions.set(clean, entry);
@@ -219,7 +228,7 @@ async function startExtraNumberSession(phone) {
     version,
     auth: state,
     printQRInTerminal: false,
-    browser: Browsers.ubuntu("Chrome"),
+    browser: Browsers.macOS("Desktop"),
     markOnlineOnConnect: false,
     syncFullHistory: false,
   });
@@ -230,7 +239,9 @@ async function startExtraNumberSession(phone) {
   extraSock.ev.on("connection.update", async ({ connection, lastDisconnect, qr }) => {
     if (connection === "connecting") {
       entry.connected = true;
-      entry.status = "جاهز لطلب كود الربط";
+      if (!entry.pairingCode) {
+        entry.status = "جاهز لطلب كود الربط";
+      }
     }
     if (qr) {
       entry.connected = true;
@@ -241,6 +252,7 @@ async function startExtraNumberSession(phone) {
     }
     if (connection === "open") {
       entry.connected = true;
+      entry.waitingPairingInput = false;
       entry.qr = null;
       entry.pairingCode = null;
       entry.status = "تم الربط! جاري تشغيل البوت...";
@@ -258,30 +270,34 @@ async function startExtraNumberSession(phone) {
       entry.connected = false;
       const code = lastDisconnect?.error?.output?.statusCode;
       const loggedOut = code === DisconnectReason.loggedOut;
-      entry.status = loggedOut ? "تم تسجيل الخروج" : "جاري الاتصال...";
-      if (!loggedOut) {
-        setTimeout(() => {
-          startExtraNumberSession(clean).catch(() => {});
-        }, 3000);
+      if (loggedOut) {
+        entry.waitingPairingInput = false;
+        entry.status = "تم تسجيل الخروج";
+        return;
       }
+      if (entry.waitingPairingInput) {
+        entry.status = `أدخل الكود ${entry.pairingCode} في واتساب الآن`;
+        return;
+      }
+      entry.status = "جاري الاتصال...";
+      setTimeout(() => {
+        startExtraNumberSession(clean).catch(() => {});
+      }, 3000);
     }
   });
 
-  await new Promise((r) => setTimeout(r, 2500));
+  await new Promise((r) => setTimeout(r, 3500));
   if (typeof extraSock.requestPairingCode === "function") {
     for (let attempt = 1; attempt <= 3; attempt++) {
       try {
         const rawCode = await extraSock.requestPairingCode(clean);
-        const formattedCode =
-          String(rawCode || "")
-            .replace(/[^A-Za-z0-9]/g, "")
-            .toUpperCase()
-            .match(/.{1,4}/g)
-            ?.join("-") || String(rawCode || "");
+        const formattedCode = formatPairingCode(rawCode);
+        if (!formattedCode) throw new Error("لم يتم إرجاع كود صحيح");
         entry.pairingCode = formattedCode;
-        entry.status = `تم إنشاء الكود للرقم +${clean}`;
+        entry.waitingPairingInput = true;
+        entry.status = `أدخل الكود ${formattedCode} في واتساب`;
         latestPairingCode = formattedCode;
-        statusText = `تم إنشاء الكود للرقم +${clean}`;
+        statusText = `أدخل الكود ${formattedCode} في واتساب`;
         return formattedCode;
       } catch (err) {
         if (attempt === 3) throw err;
@@ -337,7 +353,7 @@ async function initSocket() {
       version,
       auth: state,
       printQRInTerminal: false,
-      browser: Browsers.ubuntu("Chrome"),
+      browser: Browsers.macOS("Desktop"),
       markOnlineOnConnect: false,
       syncFullHistory: false,
     });
@@ -656,15 +672,10 @@ const server = http.createServer((req, res) => {
           !fs.existsSync(path.join(MAIN_AUTH_DIR, "creds.json"))
         ) {
           const rawCode = await sock.requestPairingCode(clean);
-          const formattedCode =
-            String(rawCode || "")
-              .replace(/[^A-Za-z0-9]/g, "")
-              .toUpperCase()
-              .match(/.{1,4}/g)
-              ?.join("-") || String(rawCode || "");
+          const formattedCode = formatPairingCode(rawCode);
           latestPairingCode = formattedCode;
           activePhone = null;
-          statusText = `تم إنشاء الكود للرقم +${clean}`;
+          statusText = `أدخل الكود ${formattedCode} في واتساب`;
           res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
           return res.end(JSON.stringify({ ok: true, code: formattedCode }));
         }
