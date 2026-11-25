@@ -41,6 +41,25 @@ function formatPairingCode(rawCode) {
   return cleaned.match(/.{1,4}/g)?.join("-") || cleaned;
 }
 
+function getStatusCode(lastDisconnect) {
+  return (
+    lastDisconnect?.error?.output?.statusCode ||
+    lastDisconnect?.error?.data?.statusCode ||
+    lastDisconnect?.error?.code
+  );
+}
+
+function resetMainSessionDir() {
+  mainBotHandedOff = false;
+  mainBotStarted = false;
+  latestQrDataUrl = null;
+  latestPairingCode = null;
+  try {
+    fs.rmSync(MAIN_AUTH_DIR, { recursive: true, force: true });
+  } catch (_) {}
+  fs.mkdirSync(MAIN_AUTH_DIR, { recursive: true });
+}
+
 function listSavedNumbers() {
   const numbers = [];
   try {
@@ -108,14 +127,16 @@ function spawnBotForSession(sessionId, sessionDir) {
   });
 }
 
-async function startExtraQrSession() {
+async function startExtraQrSession(_retry = 0) {
   if (extraQrSession?.sock) {
     try {
+      extraQrSession.sock.ev?.removeAllListeners?.("connection.update");
+      extraQrSession.sock.ev?.removeAllListeners?.("creds.update");
       if (typeof extraQrSession.sock.end === "function") extraQrSession.sock.end(undefined);
     } catch (_) {}
   }
 
-  const tempId = `qr_${Date.now()}`;
+  const tempId = extraQrSession?.id || `qr_${Date.now()}`;
   const dir = path.join(BASE_SESSIONS_DIR, tempId);
   fs.mkdirSync(dir, { recursive: true });
 
@@ -125,6 +146,7 @@ async function startExtraQrSession() {
     sock: null,
     qr: null,
     status: "باركود",
+    restarting: false,
   };
   extraQrSession = qrState;
 
@@ -153,6 +175,7 @@ async function startExtraQrSession() {
 
     if (connection === "open") {
       qrState.qr = null;
+      qrState.restarting = false;
       qrState.status = "باركود";
       try {
         await saveCreds();
@@ -173,20 +196,26 @@ async function startExtraQrSession() {
       setTimeout(() => {
         spawnBotForSession(finalId, finalDir);
       }, 1500);
+      return;
     }
 
     if (connection === "close") {
-      const code = lastDisconnect?.error?.output?.statusCode;
+      const code = getStatusCode(lastDisconnect);
       const loggedOut = code === DisconnectReason.loggedOut;
       if (loggedOut) {
         try {
           fs.rmSync(dir, { recursive: true, force: true });
         } catch (_) {}
         extraQrSession = null;
-      } else if (qrState.qr) {
+        return;
+      }
+      if (!qrState.restarting && _retry < 4) {
+        qrState.restarting = true;
         setTimeout(() => {
-          if (extraQrSession === qrState) startExtraQrSession().catch(() => {});
-        }, 2500);
+          if (extraQrSession === qrState) {
+            startExtraQrSession(_retry + 1).catch(() => {});
+          }
+        }, 1200);
       }
     }
   });
@@ -208,7 +237,7 @@ function waitForSocketReady(targetSock, timeoutMs = 8000) {
 
     const onUpdate = ({ connection }) => {
       if (targetSock.ws?.readyState === 1 || connection === "connecting" || connection === "open") {
-        setTimeout(() => finish(true), 800);
+        setTimeout(() => finish(true), 900);
       }
     };
 
@@ -217,7 +246,7 @@ function waitForSocketReady(targetSock, timeoutMs = 8000) {
   });
 }
 
-async function startExtraNumberSession(phone, _retry = 0) {
+async function startExtraNumberSession(phone, _retry = 0, _isPostPairRestart = false) {
   const clean = sanitizePhone(phone);
   if (clean.length < 7) {
     throw new Error("رقم غير صالح");
@@ -225,13 +254,13 @@ async function startExtraNumberSession(phone, _retry = 0) {
   const dir = path.join(BASE_SESSIONS_DIR, clean);
   fs.mkdirSync(dir, { recursive: true });
 
-  if (extraSessions.has(clean)) {
-    const existing = extraSessions.get(clean);
-    if (existing.sock) {
-      try {
-        if (typeof existing.sock.end === "function") existing.sock.end(undefined);
-      } catch (_) {}
-    }
+  const prevEntry = extraSessions.get(clean);
+  if (prevEntry?.sock) {
+    try {
+      prevEntry.sock.ev?.removeAllListeners?.("connection.update");
+      prevEntry.sock.ev?.removeAllListeners?.("creds.update");
+      if (typeof prevEntry.sock.end === "function") prevEntry.sock.end(undefined);
+    } catch (_) {}
   }
 
   const entry = {
@@ -239,8 +268,8 @@ async function startExtraNumberSession(phone, _retry = 0) {
     sock: null,
     connected: false,
     qr: null,
-    pairingCode: null,
-    waitingPairingInput: false,
+    pairingCode: _isPostPairRestart ? null : prevEntry?.pairingCode || null,
+    waitingPairingInput: !_isPostPairRestart,
     status: "كود",
   };
   extraSessions.set(clean, entry);
@@ -264,13 +293,13 @@ async function startExtraNumberSession(phone, _retry = 0) {
   extraSock.ev.on("creds.update", saveCreds);
 
   extraSock.ev.on("connection.update", async ({ connection, lastDisconnect, qr }) => {
+    if (extraSessions.get(clean) !== entry) return;
+
     if (connection === "connecting") {
       entry.connected = true;
-      if (!entry.pairingCode) {
-        entry.status = "كود";
-      }
+      entry.status = "كود";
     }
-    if (qr) {
+    if (qr && !_isPostPairRestart) {
       entry.connected = true;
       entry.qr = await QRCode.toDataURL(qr);
       if (!entry.pairingCode) {
@@ -283,6 +312,7 @@ async function startExtraNumberSession(phone, _retry = 0) {
       entry.qr = null;
       entry.pairingCode = null;
       entry.status = "كود";
+      latestPairingCode = null;
       try {
         await saveCreds();
       } catch (_) {}
@@ -292,27 +322,39 @@ async function startExtraNumberSession(phone, _retry = 0) {
       setTimeout(() => {
         spawnBotForSession(clean, dir);
       }, 1500);
+      return;
     }
     if (connection === "close") {
       entry.connected = false;
-      socketClosedEarly = !entry.pairingCode;
-      const code = lastDisconnect?.error?.output?.statusCode;
+      const code = getStatusCode(lastDisconnect);
       const loggedOut = code === DisconnectReason.loggedOut;
       if (loggedOut) {
         entry.waitingPairingInput = false;
+        entry.pairingCode = null;
         entry.status = "كود";
         return;
       }
-      if (entry.waitingPairingInput) {
-        entry.status = "كود";
+
+      if (code === 515 || entry.waitingPairingInput || _isPostPairRestart) {
+        setTimeout(() => {
+          if (extraSessions.get(clean) === entry) {
+            startExtraNumberSession(clean, 0, true).catch(() => {});
+          }
+        }, 1200);
         return;
       }
+
+      socketClosedEarly = true;
       entry.status = "كود";
     }
   });
 
   await waitForSocketReady(extraSock, 8000);
   await new Promise((r) => setTimeout(r, 1200));
+
+  if (_isPostPairRestart) {
+    return entry.pairingCode || "";
+  }
 
   if (typeof extraSock.requestPairingCode === "function") {
     for (let attempt = 1; attempt <= 3; attempt++) {
@@ -338,7 +380,7 @@ async function startExtraNumberSession(phone, _retry = 0) {
               if (typeof extraSock.end === "function") extraSock.end(undefined);
             } catch (_) {}
             if (_retry < 2) {
-              return startExtraNumberSession(clean, _retry + 1);
+              return startExtraNumberSession(clean, _retry + 1, false);
             }
           }
           continue;
@@ -347,7 +389,7 @@ async function startExtraNumberSession(phone, _retry = 0) {
           try {
             if (typeof extraSock.end === "function") extraSock.end(undefined);
           } catch (_) {}
-          return startExtraNumberSession(clean, _retry + 1);
+          return startExtraNumberSession(clean, _retry + 1, false);
         }
         throw err;
       }
@@ -441,11 +483,11 @@ async function initSocket() {
       if (connection === "close") {
         socketConnected = false;
         if (mainBotHandedOff) return;
-        const statusCode = lastDisconnect?.error?.output?.statusCode;
+        const statusCode = getStatusCode(lastDisconnect);
         const loggedOut = statusCode === DisconnectReason.loggedOut;
         statusText = "كود";
         if (!loggedOut) {
-          setTimeout(initSocket, 2500);
+          setTimeout(initSocket, 2000);
         }
       }
     });
@@ -554,9 +596,24 @@ const htmlPage = `<!doctype html>
       font-weight: bold;
       font-size: 12.5px;
       cursor: pointer;
+      margin-bottom: 6px;
     }
     .btn:hover {
       background: #b91c1c;
+    }
+    .btn-main {
+      width: 100%;
+      padding: 7px;
+      border: 1px solid rgba(254, 202, 202, 0.35);
+      border-radius: 8px;
+      background: rgba(69, 10, 10, 0.85);
+      color: #fecaca;
+      font-weight: bold;
+      font-size: 11.5px;
+      cursor: pointer;
+    }
+    .btn-main:hover {
+      background: #991b1b;
     }
     .code-box {
       margin-top: 7px;
@@ -597,6 +654,7 @@ const htmlPage = `<!doctype html>
     <div class="box" id="codePanel">
       <input id="phone" type="text" placeholder="رقم الهاتف: 201012345678" />
       <button type="button" class="btn" id="btn" onclick="requestCode()">طلب كود الربط</button>
+      <button type="button" class="btn-main" id="btnMain" onclick="requestMainCode()">ربط كرقم أساسي جديد</button>
       <div class="code-box" id="codeBox"></div>
     </div>
     <div class="box" id="qrPanel" style="display:none">
@@ -637,6 +695,26 @@ const htmlPage = `<!doctype html>
       } finally {
         btn.disabled = false;
         btn.innerText = "طلب كود الربط";
+      }
+    }
+    async function requestMainCode() {
+      const raw = document.getElementById("phone").value.replace(/[^0-9]/g, "");
+      if (raw.length < 7) return alert("اكتب رقم هاتف صحيح مع كود الدولة");
+      const btn = document.getElementById("btnMain");
+      btn.disabled = true;
+      btn.innerText = "جاري تجهيز الأساسي...";
+      try {
+        const r = await fetch("/api/pair-main", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ phone: raw }),
+        });
+        const d = await r.json();
+        if (!r.ok) alert(d.error || "تعذر إنشاء الكود");
+        await refreshState();
+      } finally {
+        btn.disabled = false;
+        btn.innerText = "ربط كرقم أساسي جديد";
       }
     }
     async function refreshState() {
@@ -701,6 +779,38 @@ const server = http.createServer((req, res) => {
         res.writeHead(500, { "Content-Type": "application/json; charset=utf-8" });
         res.end(JSON.stringify({ error: e.message }));
       });
+    return;
+  }
+  if (req.method === "POST" && req.url === "/api/pair-main") {
+    let body = "";
+    req.on("data", (ch) => (body += ch));
+    req.on("end", async () => {
+      try {
+        const clean = sanitizePhone(JSON.parse(body || "{}").phone);
+        if (clean.length < 7) {
+          res.writeHead(400, { "Content-Type": "application/json; charset=utf-8" });
+          return res.end(JSON.stringify({ error: "رقم غير صالح" }));
+        }
+        await closePairingSocket();
+        resetMainSessionDir();
+        activePhone = null;
+        await initSocket();
+        await waitForSocketReady(sock, 8000);
+        await new Promise((r) => setTimeout(r, 1200));
+        if (!sock || typeof sock.requestPairingCode !== "function") {
+          throw new Error("تعذر تهيئة جلسة الرقم الأساسي");
+        }
+        const rawCode = await sock.requestPairingCode(clean);
+        const formattedCode = formatPairingCode(rawCode);
+        latestPairingCode = formattedCode;
+        statusText = "كود";
+        res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+        return res.end(JSON.stringify({ ok: true, code: formattedCode, main: true }));
+      } catch (e) {
+        res.writeHead(500, { "Content-Type": "application/json; charset=utf-8" });
+        return res.end(JSON.stringify({ error: e.message }));
+      }
+    });
     return;
   }
   if (req.method === "POST" && req.url === "/api/pair") {
