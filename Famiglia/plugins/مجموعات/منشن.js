@@ -13,7 +13,7 @@ function toMentionTag(jid = "") {
 
 export default {
   name: ["ساكتين ليه", "ساكتين", "منشن"],
-  description: "منشن لكل أعضاء المجموعة بترتيب عشوائي",
+  description: "منشن لكل أعضاء المجموعة بترتيب عشوائي بدون تكرار",
   category: "المجموعات",
   ownerOnly: false,
 
@@ -33,37 +33,61 @@ export default {
 
       const meta = await sock.groupMetadata(from);
       const participants = meta?.participants || [];
-      const jidSet = new Set();
+      const seenKeys = new Set();
+      const uniqueJids = [];
 
       for (const p of participants) {
-        const rawId = p?.id || p?.jid;
-        if (typeof rawId === "string" && (rawId.endsWith("@s.whatsapp.net") || rawId.endsWith("@lid"))) {
-          jidSet.add(rawId);
-        }
-        if (typeof p?.jid === "string" && p.jid.endsWith("@s.whatsapp.net")) {
-          jidSet.add(p.jid);
-        }
+        let chosenJid = null;
+        let dedupKey = null;
+
         if (typeof p?.phoneNumber === "string" && p.phoneNumber.trim()) {
           const digits = p.phoneNumber.replace(/[^0-9]/g, "");
-          if (digits.length >= 7) jidSet.add(`${digits}@s.whatsapp.net`);
+          if (digits.length >= 7) {
+            chosenJid = `${digits}@s.whatsapp.net`;
+            dedupKey = digits;
+          }
         }
-        if (
-          typeof rawId === "string" &&
-          rawId.endsWith("@lid") &&
-          typeof sock.signalRepository?.lidMapping?.getPNForLID === "function"
-        ) {
-          try {
-            const pn = await sock.signalRepository.lidMapping.getPNForLID(rawId);
-            if (pn) {
-              const digits = String(pn).split("@")[0].replace(/[^0-9]/g, "");
-              if (digits.length >= 7) jidSet.add(`${digits}@s.whatsapp.net`);
-            }
-          } catch (_) {}
+
+        if (!chosenJid && typeof p?.jid === "string" && p.jid.endsWith("@s.whatsapp.net")) {
+          const digits = toMentionTag(p.jid).replace(/[^0-9]/g, "");
+          chosenJid = p.jid;
+          dedupKey = digits || p.jid;
+        }
+
+        const rawId = p?.id || p?.jid;
+        if (!chosenJid && typeof rawId === "string" && rawId.endsWith("@s.whatsapp.net")) {
+          const digits = toMentionTag(rawId).replace(/[^0-9]/g, "");
+          chosenJid = rawId;
+          dedupKey = digits || rawId;
+        }
+
+        if (!chosenJid && typeof rawId === "string" && rawId.endsWith("@lid")) {
+          if (typeof sock.signalRepository?.lidMapping?.getPNForLID === "function") {
+            try {
+              const pn = await sock.signalRepository.lidMapping.getPNForLID(rawId);
+              if (pn) {
+                const digits = String(pn).split("@")[0].replace(/[^0-9]/g, "");
+                if (digits.length >= 7) {
+                  chosenJid = `${digits}@s.whatsapp.net`;
+                  dedupKey = digits;
+                }
+              }
+            } catch (_) {}
+          }
+          if (!chosenJid) {
+            chosenJid = rawId;
+            dedupKey = toMentionTag(rawId) || rawId;
+          }
+        }
+
+        if (chosenJid && dedupKey && !seenKeys.has(dedupKey)) {
+          seenKeys.add(dedupKey);
+          uniqueJids.push(chosenJid);
         }
       }
 
-      const uniqueJids = shuffleArray([...jidSet]);
-      if (!uniqueJids.length) {
+      const shuffledJids = shuffleArray(uniqueJids);
+      if (!shuffledJids.length) {
         await react("❌");
         return await reply({ text: "❌ لا يوجد أعضاء للمنشن" });
       }
@@ -76,23 +100,21 @@ export default {
       const effectiveArgs = normalized.startsWith("ساكتين ليه") ? args.slice(1) : args;
       const customNote = effectiveArgs.join(" ").trim() || quotedText.trim();
 
-      const hearts = ["❤️", "🤍", "🩷", "🩵", "💜", "✨"];
-      const listLines = uniqueJids.map((jid, idx) => {
+      const listLines = shuffledJids.map((jid, idx) => {
         const tag = toMentionTag(jid);
-        const heart = hearts[idx % hearts.length];
-        return `${idx + 1} • @${tag} ${heart}`;
+        return `${idx + 1} • @${tag}`;
       });
 
       const header = customNote
-        ? `📢 *منشن المجموعة* 💖\n💌 *الرسالة:* ${customNote}\n\n`
-        : `📢 *منشن المجموعة* 💖\n\n`;
+        ? `📢 *منشن المجموعة*\n💌 *الرسالة:* ${customNote}\n\n`
+        : `📢 *منشن المجموعة*\n\n`;
 
-      const finalText = `${header}${listLines.join("\n")}\n\n🤍 *عدد الأعضاء:* ${uniqueJids.length}`;
+      const finalText = `${header}${listLines.join("\n")}\n\nعدد الأعضاء: ${shuffledJids.length}`;
 
       await sock.sendMessage(from, {
         text: finalText,
-        mentions: uniqueJids,
-        contextInfo: { mentionedJid: uniqueJids },
+        mentions: shuffledJids,
+        contextInfo: { mentionedJid: shuffledJids },
       });
 
       await react("✅");
