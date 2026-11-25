@@ -1,3 +1,4 @@
+import fs from "fs";
 import axios from "axios";
 import { getPlugins } from "../../Corleone/pluginLoader.js";
 import { db } from "../../database/db.js";
