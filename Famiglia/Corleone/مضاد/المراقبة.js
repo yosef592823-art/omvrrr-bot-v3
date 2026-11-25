@@ -1,5 +1,4 @@
 import { log } from "../logger.js";
-import config from "../settings.js";
 
 // آخر اسم/وصف معروف لكل مجموعة، لعرض التغيير بصيغة «من ← إلى».
 // الجرد الجماعي (groupFetchAllParticipating) يبثّ بيانات المجموعة كاملة بلا
@@ -7,19 +6,28 @@ import config from "../settings.js";
 const known = new Map();
 const MAX_KNOWN = 500;
 
-const MY_PRIVATE_JID = "201044821607@s.whatsapp.net";
-
 const numOf = (jid = "") => String(jid).split("@")[0].split(":")[0];
 
-function getTargetJid() {
-  const fromConfig = Array.isArray(config?.ownerNumber)
-    ? config.ownerNumber[0]
-    : config?.ownerNumber;
-  const digits = String(fromConfig || "")
+function getTargetJid(sock) {
+  const sockId = String(sock?.user?.id || "").trim();
+  const sockDigits = sockId.split("@")[0].split(":")[0].replace(/\D/g, "");
+  if (sockDigits) {
+    return `${sockDigits}@s.whatsapp.net`;
+  }
+
+  const envDigits = String(process.env.PHONE_NUMBER || "")
     .split("@")[0]
     .split(":")[0]
     .replace(/\D/g, "");
-  return digits ? `${digits}@s.whatsapp.net` : MY_PRIVATE_JID;
+  if (envDigits) {
+    return `${envDigits}@s.whatsapp.net`;
+  }
+
+  if (sockId.includes("@")) {
+    return sockId;
+  }
+
+  return "";
 }
 
 async function getGroupLabel(sock, groupJid) {
@@ -54,9 +62,11 @@ async function groupImage(sock, groupJid) {
   return null;
 }
 
-/** يرسل نص المراقبة مع صورة المجموعة إن توفّرت، وإلا نصاً فقط إلى الشات الخاص بالمالك. */
+/** يرسل نص المراقبة مع صورة المجموعة إن توفّرت، وإلا نصاً فقط إلى الشات الخاص بالرقم المرتبط. */
 async function sendMonitor(sock, groupJid, text, mentions) {
-  const destJid = getTargetJid();
+  const destJid = getTargetJid(sock);
+  if (!destJid) return;
+
   const groupLabel = await getGroupLabel(sock, groupJid);
   const fullText = `${text}\n📌 المجموعة: *${groupLabel}*`;
 
@@ -149,3 +159,11 @@ export default {
     return true;
   },
 };
+```[cite: 2]
+
+### أوامر الرفع:
+
+```cmd
+git add .
+git commit -m "Remove hardcoded owner number from group monitor"
+git push origin main
