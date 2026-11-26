@@ -168,6 +168,30 @@ async function getGroupMetadataCached(sock, jid) {
 }
 
 export async function handleMessage(sock, msg, botLabel = "MAIN") {
+  // GROUP_LINKER_ONLY_GUARD_V2
+  const __chatJid = String(from || msg?.key?.remoteJid || "");
+  if (__chatJid.endsWith("@g.us")) {
+    const __rawSender = String(sender || msg?.key?.participant || msg?.participant || "");
+    const __senderDigits = __rawSender.split(":")[0].split("@")[0].replace(/\D/g, "");
+    const __selfJid = String(sock?.user?.id || sock?.__num || "");
+    const __selfLid = String(sock?.user?.lid || "");
+    const __selfDigits = __selfJid.split(":")[0].split("@")[0].replace(/\D/g, "");
+    const __selfLidDigits = __selfLid.split(":")[0].split("@")[0].replace(/\D/g, "");
+    const __allowed = [__selfDigits, __selfLidDigits].filter(Boolean);
+    const __isLinker = Boolean(__senderDigits && __allowed.includes(__senderDigits));
+    if (!__isLinker) return;
+  }
+  // GLOBAL_CHAT_MSG_LOCK
+  globalThis.__OMVRRR_CHAT_MSG_LOCKS__ = globalThis.__OMVRRR_CHAT_MSG_LOCKS__ || new Map();
+  const __lockMap = globalThis.__OMVRRR_CHAT_MSG_LOCKS__;
+  const __msgLockKey = `${__chatJid}:${String(msg?.key?.id || "")}`;
+  if (msg?.key?.id) {
+    const __now = Date.now();
+    for (const [__k, __ts] of __lockMap.entries()) { if (__now - __ts > 120000) __lockMap.delete(__k); }
+    if (__lockMap.has(__msgLockKey)) return;
+    __lockMap.set(__msgLockKey, __now);
+  }
+
   try {
     if (!msg || !msg.message || !msg.key?.remoteJid) return;
 
