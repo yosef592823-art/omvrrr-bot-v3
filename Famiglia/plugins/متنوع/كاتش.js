@@ -97,7 +97,7 @@ export default {
     }
     const targetJid = resolveTargetJid(msg, chatKey, args, text);
     if (!targetJid) {
-      return await reply("*اعمل/ي ريب علي اللبوة/المتناكه الي هتتهزق 😜*");
+      return await reply("⚠️ اعمل ريبلاي على رسالة الشخص اللي عايز تبدأ عليه.");
     }
     const lines = loadRoasts();
     if (lines.length === 0) {
