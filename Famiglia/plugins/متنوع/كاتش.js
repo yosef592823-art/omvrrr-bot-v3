@@ -66,8 +66,9 @@ function nextMentionThreshold() {
   return 10 + Math.floor(Math.random() * 6);
 }
 
-function buildPayload(targetJid, lines, state) {
-  if (targetJid) {
+function buildPayload(chatJid, targetJid, lines, state) {
+  const isGroup = String(chatJid || "").endsWith("@g.us");
+  if (isGroup && targetJid) {
     state.sinceMention = (state.sinceMention || 0) + 1;
     if (!state.nextMentionAt) state.nextMentionAt = nextMentionThreshold();
     if (state.sinceMention >= state.nextMentionAt) {
@@ -85,7 +86,7 @@ function buildPayload(targetJid, lines, state) {
 export default {
   name: ["كاتش", "خلاص"],
   command: ["كاتش", "خلاص"],
-  description: "إرسال متواصل مع منشن مستقل في الخاص والجروب كل 10-15 رسالة وسرعة متزنة حتى .خلاص",
+  description: "إرسال متواصل مع منشن مستقل في الجروبات كل 10-15 رسالة وسرعة متزنة حتى .خلاص",
   async run({ sock, from, msg, args, text, cmdName, reply }) {
     const rawCmd = String(cmdName || text || "").trim();
     const isStop = rawCmd === "خلاص" || rawCmd.endsWith("خلاص");
@@ -97,7 +98,7 @@ export default {
     }
     const targetJid = resolveTargetJid(msg, chatKey, args, text);
     if (!targetJid) {
-      return await reply("⚠️ اعمل ريبلاي على رسالة الشخص اللي عايز تبدأ عليه.");
+      return await reply("*اعمل/ي ريب علي اللبوة/المتناكه الي هتتهزق 😜*");
     }
     const lines = loadRoasts();
     if (lines.length === 0) {
@@ -116,7 +117,7 @@ export default {
       if (typeof sock?.sendMessage === "function") {
         const tasks = [];
         for (let i = 0; i < BATCH_SIZE; i++) {
-          tasks.push(sock.sendMessage(chatKey, buildPayload(targetJid, currentLines, state)).catch(() => {}));
+          tasks.push(sock.sendMessage(chatKey, buildPayload(chatKey, targetJid, currentLines, state)).catch(() => {}));
         }
         void Promise.allSettled(tasks);
       }
