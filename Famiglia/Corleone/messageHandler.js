@@ -169,9 +169,9 @@ async function getGroupMetadataCached(sock, jid) {
 
 export async function handleMessage(sock, msg, botLabel = "MAIN") {
   // GROUP_LINKER_ONLY_GUARD_V2
-  const __chatJid = String(from || msg?.key?.remoteJid || "");
+  const __chatJid = String(msg?.key?.remoteJid || "");
   if (__chatJid.endsWith("@g.us")) {
-    const __rawSender = String(sender || msg?.key?.participant || msg?.participant || "");
+    const __rawSender = String(msg?.key?.participant || msg?.participant || "");
     const __senderDigits = __rawSender.split(":")[0].split("@")[0].replace(/\D/g, "");
     const __selfJid = String(sock?.user?.id || sock?.__num || "");
     const __selfLid = String(sock?.user?.lid || "");
