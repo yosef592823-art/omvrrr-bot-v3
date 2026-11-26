@@ -5,8 +5,8 @@ import { fileURLToPath } from "url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROASTS_FILE = path.resolve(__dirname, "../../Corleone/data/ta7fel.txt");
 
-const BATCH_SIZE = 2;
-const BATCH_DELAY_MS = 380;
+const BATCH_SIZE = 1;
+const BATCH_DELAY_MS = 650;
 const activeLoops = new Map();
 let cachedLines = null;
 let lastMtimeMs = 0;
@@ -101,7 +101,7 @@ function buildPayload(chatJid, targetJid, actorLabel, lines, state) {
 export default {
   name: ["كاتش", "خلاص"],
   command: ["كاتش", "خلاص"],
-  description: "إرسال متواصل من 123txt.txt مع منشن مكثف في الجروبات واسم/رقم المشغل حتى .خلاص",
+  description: "إرسال متواصل بسرعة أهدأ مع منشن في الجروبات واسم/رقم المشغل حتى .خلاص",
   async run({ sock, from, sender, msg, args, text, cmdName, reply }) {
     const rawCmd = String(cmdName || text || "").trim();
     const isStop = rawCmd === "خلاص" || rawCmd.endsWith("خلاص");
