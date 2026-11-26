@@ -83,7 +83,7 @@ function createFreshSession(chatKey, targetJid, actorLabel, filePath, totalLines
     sessionId: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
     stopped: false,
     timer: null,
-    chatJid: rawChatKey,
+    chatJid: chatKey,
     targetJid,
     actorLabel,
     filePath,
