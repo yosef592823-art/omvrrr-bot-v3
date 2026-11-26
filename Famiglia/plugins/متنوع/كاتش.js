@@ -27,6 +27,18 @@ function getContextInfo(msg) {
   );
 }
 
+function extractNumber(jidOrPhone) {
+  const digits = String(jidOrPhone || "").split("@")[0].replace(/[^0-9]/g, "");
+  return digits.length >= 6 ? digits : null;
+}
+
+function resolveTriggerActor(msg, sender) {
+  const actorJid = msg?.key?.participant || (msg?.key?.fromMe ? null : msg?.key?.remoteJid) || sender || null;
+  const pushName = String(msg?.pushName || "").trim();
+  const num = extractNumber(actorJid);
+  return pushName || (num ? `+${num}` : "مستخدم");
+}
+
 function resolveTargetJid(msg, from, args, text) {
   const ctx = getContextInfo(msg);
   if (ctx.participant) return ctx.participant;
@@ -45,7 +57,7 @@ function loadRoasts() {
   cachedLines = fs.readFileSync(ROASTS_FILE, "utf8")
     .split(/\r?\n/)
     .map((line) => doubleLaughs(line.trim()))
-    .filter(Boolean);
+    .filter((line) => line && !/بودي\s*شيط[اآ]ن/i.test(line));
   return cachedLines;
 }
 
@@ -63,10 +75,10 @@ function stopAllLoops(chatKey) {
 }
 
 function nextMentionThreshold() {
-  return 10 + Math.floor(Math.random() * 6);
+  return 5 + Math.floor(Math.random() * 5);
 }
 
-function buildPayload(chatJid, targetJid, lines, state) {
+function buildPayload(chatJid, targetJid, actorLabel, lines, state) {
   const isGroup = String(chatJid || "").endsWith("@g.us");
   if (isGroup && targetJid) {
     state.sinceMention = (state.sinceMention || 0) + 1;
@@ -75,19 +87,22 @@ function buildPayload(chatJid, targetJid, lines, state) {
       state.sinceMention = 0;
       state.nextMentionAt = nextMentionThreshold();
       const tag = "@" + String(targetJid).split("@")[0];
-      return { text: tag, mentions: [targetJid] };
+      return { text: `${tag} (${actorLabel})`, mentions: [targetJid] };
     }
   }
   const rawLine = doubleLaughs(lines[Math.floor(Math.random() * lines.length)]);
-  const cleanLine = rawLine.replace(/@user/g, "").trim() || rawLine;
+  const cleanLine = rawLine
+    .replace(/بودي\s*شيط[اآ]ن/gi, actorLabel)
+    .replace(/@user/g, actorLabel)
+    .trim() || rawLine;
   return { text: cleanLine };
 }
 
 export default {
   name: ["كاتش", "خلاص"],
   command: ["كاتش", "خلاص"],
-  description: "إرسال متواصل مع منشن مستقل في الجروبات كل 10-15 رسالة وسرعة متزنة حتى .خلاص",
-  async run({ sock, from, msg, args, text, cmdName, reply }) {
+  description: "إرسال متواصل من 123txt.txt مع منشن مكثف في الجروبات واسم/رقم المشغل حتى .خلاص",
+  async run({ sock, from, sender, msg, args, text, cmdName, reply }) {
     const rawCmd = String(cmdName || text || "").trim();
     const isStop = rawCmd === "خلاص" || rawCmd.endsWith("خلاص");
     const chatKey = from || msg?.key?.remoteJid;
@@ -104,8 +119,9 @@ export default {
     if (lines.length === 0) {
       return await reply("⚠️ ملف الشتايم (ta7fel.txt) فاضي، أضف سطور بداخله أولاً.");
     }
+    const actorLabel = resolveTriggerActor(msg, sender);
     stopAllLoops(chatKey);
-    const state = { stopped: false, timer: null, chatJid: chatKey, targetJid, sinceMention: 0, nextMentionAt: nextMentionThreshold() };
+    const state = { stopped: false, timer: null, chatJid: chatKey, targetJid, actorLabel, sinceMention: 0, nextMentionAt: nextMentionThreshold() };
     activeLoops.set(chatKey, state);
     const runBatch = () => {
       if (state.stopped || activeLoops.get(chatKey) !== state) return;
@@ -117,7 +133,7 @@ export default {
       if (typeof sock?.sendMessage === "function") {
         const tasks = [];
         for (let i = 0; i < BATCH_SIZE; i++) {
-          tasks.push(sock.sendMessage(chatKey, buildPayload(chatKey, targetJid, currentLines, state)).catch(() => {}));
+          tasks.push(sock.sendMessage(chatKey, buildPayload(chatKey, targetJid, actorLabel, currentLines, state)).catch(() => {}));
         }
         void Promise.allSettled(tasks);
       }
