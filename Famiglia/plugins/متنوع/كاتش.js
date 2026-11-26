@@ -53,9 +53,9 @@ function loadLines(filePath) {
   const st = fs.statSync(filePath);
   const hit = cache.get(filePath);
   if (hit && hit.mtimeMs === st.mtimeMs) return hit.lines;
-  const lines = fs.readFileSync(filePath, "utf8").split(/\r?\n/).map(l => unifyLaughs(l.trim())).filter(Boolean);
-  cache.set(filePath, { mtimeMs: st.mtimeMs, lines });
-  return lines;
+  const parsed = fs.readFileSync(filePath, "utf8").split(/\r?\n/).map(l => unifyLaughs(l.trim())).filter(Boolean);
+  cache.set(filePath, { mtimeMs: st.mtimeMs, lines: parsed });
+  return parsed;
 }
 
 function stopAllLoops(chatKey) {
@@ -72,10 +72,10 @@ function stopAllLoops(chatKey) {
 }
 
 function nextMentionThreshold() {
-  return 2 + Math.floor(Math.random() * 4);
+  return 5 + Math.floor(Math.random() * 4);
 }
 
-function buildPayload(chatJid, targetJid, actorLabel, lines, state) {
+function buildPayload(chatJid, targetJid, actorLabel, roasts, state) {
   if (String(chatJid || "").endsWith("@g.us") && targetJid) {
     state.sinceMention = (state.sinceMention || 0) + 1;
     if (!state.nextMentionAt) state.nextMentionAt = nextMentionThreshold();
@@ -85,16 +85,16 @@ function buildPayload(chatJid, targetJid, actorLabel, lines, state) {
       return { text: "@" + String(targetJid).split("@")[0], mentions: [targetJid] };
     }
   }
-  const idx = (state.lineIndex || 0) % lines.length;
+  const idx = (state.lineIndex || 0) % roasts.length;
   state.lineIndex = idx + 1;
-  const line = unifyLaughs(lines[idx]);
+  const line = unifyLaughs(roasts[idx]);
   return { text: line.replace(/@user/g, actorLabel).trim() || line };
 }
 
 export default {
   name: ["كاتش", "كاتتش", "خلاص"],
   command: ["كاتش", "كاتتش", "خلاص"],
-  description: "إرسال متواصل بالترتيب (ذكر/بنت) مع منشن عشوائي مكثف في الجروبات حتى .خلاص",
+  description: "إرسال متواصل بالترتيب (ذكر/بنت) مع منشن عشوائي كل 5-8 رسائل في الجروبات حتى .خلاص",
   async run({ sock, from, sender, msg, args, text, cmdName, reply }) {
     const rawCmd = String(cmdName || text || "").trim();
     const chatKey = from || msg?.key?.remoteJid;
@@ -106,8 +106,8 @@ export default {
     if (!targetJid) return await reply("*اعمل/ي ريب علي اللبوة/المتناكه الي هتتهزق 😜*");
     const girl = isGirlCmd(cmdName, text);
     const filePath = girl && fs.existsSync(GIRL_FILE) ? GIRL_FILE : MALE_FILE;
-    const lines = loadLines(filePath);
-    if (!lines.length) return await reply("⚠️ ملف الشتايم فارغ، أضف سطور بداخله أولاً.");
+    const roasts = loadLines(filePath);
+    if (!roasts.length) return await reply("⚠️ ملف الشتايم فارغ، أضف سطور بداخله أولاً.");
     const actorLabel = resolveTriggerActor(msg, sender);
     stopAllLoops(chatKey);
     const state = { stopped: false, timer: null, chatJid: chatKey, targetJid, actorLabel, lineIndex: 0, sinceMention: 0, nextMentionAt: nextMentionThreshold() };
