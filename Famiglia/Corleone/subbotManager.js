@@ -27,10 +27,7 @@ export function getLiveSock(sockOrLabel) {
     const s = activeBots.get(sockOrLabel)?.sock;
     if (s) return s;
   }
-  for (const [, entry] of activeBots.entries()) {
-    if (entry?.sock && entry.sock.isOpen !== false) return entry.sock;
-  }
-  return mainSock || null;
+  return null;
 }
 
 export function getAllSockets() {

@@ -269,8 +269,7 @@ export async function handleMessage(sock, msg, botLabel = "MAIN") {
       groupMetadata = await getGroupMetadataCached(sock, from);
     }
 
-    const liveSock = getLiveSock?.(botLabel);
-    const activeSock = (typeof liveSock?.sendMessage === "function" && liveSock.isOpen !== false) ? liveSock : sock;
+    const activeSock = sock;
 
     const reply = async (content, quotedMsg = msg) => {
       const payload = typeof content === "string" ? { text: content } : content;
