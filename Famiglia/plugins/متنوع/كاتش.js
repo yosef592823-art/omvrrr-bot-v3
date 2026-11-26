@@ -8,7 +8,7 @@ const GIRL_FILE = path.resolve(__dirname, "../../Corleone/data/ta7fel_girl.txt")
 
 const BATCH_SIZE = 1;
 const BATCH_DELAY_MS = 650;
-const LAUGH = "ه".repeat(80);
+const LAUGH = "ه".repeat(74);
 const activeLoops = new Map();
 const cache = new Map();
 
@@ -94,7 +94,7 @@ function buildPayload(chatJid, targetJid, actorLabel, roasts, state) {
 export default {
   name: ["كاتش", "كاتتش", "خلاص"],
   command: ["كاتش", "كاتتش", "خلاص"],
-  description: "إرسال متواصل بالترتيب (ذكر/بنت) مع منشن عشوائي كل 5-8 رسائل في الجروبات حتى .خلاص",
+  description: "إرسال متواصل بالترتيب (ذكر/بنت) مع ضحك 74 هـ ومنشن عشوائي كل 5-8 رسائل في الجروبات حتى .خلاص",
   async run({ sock, from, sender, msg, args, text, cmdName, reply }) {
     const rawCmd = String(cmdName || text || "").trim();
     const chatKey = from || msg?.key?.remoteJid;
