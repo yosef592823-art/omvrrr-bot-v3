@@ -87,7 +87,7 @@ function buildPayload(chatJid, targetJid, actorLabel, lines, state) {
       state.sinceMention = 0;
       state.nextMentionAt = nextMentionThreshold();
       const tag = "@" + String(targetJid).split("@")[0];
-      return { text: `${tag} (${actorLabel})`, mentions: [targetJid] };
+      return { text: tag, mentions: [targetJid] };
     }
   }
   const rawLine = doubleLaughs(lines[Math.floor(Math.random() * lines.length)]);
@@ -101,7 +101,7 @@ function buildPayload(chatJid, targetJid, actorLabel, lines, state) {
 export default {
   name: ["كاتش", "خلاص"],
   command: ["كاتش", "خلاص"],
-  description: "إرسال متواصل بسرعة أهدأ مع منشن في الجروبات واسم/رقم المشغل حتى .خلاص",
+  description: "إرسال متواصل من 123txt.txt مع منشن مستقل بدون تكرار الاسم حتى .خلاص",
   async run({ sock, from, sender, msg, args, text, cmdName, reply }) {
     const rawCmd = String(cmdName || text || "").trim();
     const isStop = rawCmd === "خلاص" || rawCmd.endsWith("خلاص");
