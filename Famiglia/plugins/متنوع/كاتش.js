@@ -72,7 +72,7 @@ function stopAllLoops(chatKey) {
 }
 
 function nextMentionThreshold() {
-  return 5 + Math.floor(Math.random() * 5);
+  return 2 + Math.floor(Math.random() * 4);
 }
 
 function buildPayload(chatJid, targetJid, actorLabel, lines, state) {
@@ -94,7 +94,7 @@ function buildPayload(chatJid, targetJid, actorLabel, lines, state) {
 export default {
   name: ["كاتش", "كاتتش", "خلاص"],
   command: ["كاتش", "كاتتش", "خلاص"],
-  description: "إرسال متواصل بالترتيب (صيغة ولد بـ .كاتش وصيغة بنت بـ .كاتتش) مع ضحك موحد ومنشن في الجروبات حتى .خلاص",
+  description: "إرسال متواصل بالترتيب (ذكر/بنت) مع منشن عشوائي مكثف في الجروبات حتى .خلاص",
   async run({ sock, from, sender, msg, args, text, cmdName, reply }) {
     const rawCmd = String(cmdName || text || "").trim();
     const chatKey = from || msg?.key?.remoteJid;
@@ -122,7 +122,7 @@ export default {
         void Promise.allSettled(tasks);
       }
       if (!state.stopped && activeLoops.get(chatKey) === state) state.timer = setTimeout(runBatch, BATCH_DELAY_MS);
-    };
+    }
     state.timer = setTimeout(runBatch, 0);
   },
 };
