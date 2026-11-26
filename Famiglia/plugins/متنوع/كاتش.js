@@ -6,7 +6,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROASTS_FILE = path.resolve(__dirname, "../../Corleone/data/ta7fel.txt");
 
 const BATCH_SIZE = 2;
-const BATCH_DELAY_MS = 220;
+const BATCH_DELAY_MS = 380;
 const activeLoops = new Map();
 let cachedLines = null;
 let lastMtimeMs = 0;
@@ -66,14 +66,17 @@ function nextMentionThreshold() {
   return 10 + Math.floor(Math.random() * 6);
 }
 
-function buildPayload(targetJid, lines, state) {
-  state.sinceMention = (state.sinceMention || 0) + 1;
-  if (!state.nextMentionAt) state.nextMentionAt = nextMentionThreshold();
-  if (targetJid && state.sinceMention >= state.nextMentionAt) {
-    state.sinceMention = 0;
-    state.nextMentionAt = nextMentionThreshold();
-    const tag = "@" + String(targetJid).split("@")[0];
-    return { text: tag, mentions: [targetJid] };
+function buildPayload(chatJid, targetJid, lines, state) {
+  const isPrivate = Boolean(chatJid) && !String(chatJid).endsWith("@g.us");
+  if (isPrivate && targetJid) {
+    state.sinceMention = (state.sinceMention || 0) + 1;
+    if (!state.nextMentionAt) state.nextMentionAt = nextMentionThreshold();
+    if (state.sinceMention >= state.nextMentionAt) {
+      state.sinceMention = 0;
+      state.nextMentionAt = nextMentionThreshold();
+      const tag = "@" + String(targetJid).split("@")[0];
+      return { text: tag, mentions: [targetJid] };
+    }
   }
   const rawLine = doubleLaughs(lines[Math.floor(Math.random() * lines.length)]);
   const cleanLine = rawLine.replace(/@user/g, "").trim() || rawLine;
@@ -83,12 +86,13 @@ function buildPayload(targetJid, lines, state) {
 export default {
   name: ["كاتش", "خلاص"],
   command: ["كاتش", "خلاص"],
-  description: "إرسال متواصل مع رسالة منشن مستقلة كل 10-15 رسالة وإيقاف فوري بالأمر .خلاص",
+  description: "إرسال متواصل مع منشن مستقل في الخاص كل 10-15 رسالة وسرعة متزنة حتى .خلاص",
   async run({ sock, from, msg, args, text, cmdName, reply }) {
     const rawCmd = String(cmdName || text || "").trim();
     const isStop = rawCmd === "خلاص" || rawCmd.endsWith("خلاص");
     const chatKey = from || msg?.key?.remoteJid;
     if (isStop) {
+      console.error("[DBG-STOP]", "chatKey="+chatKey, "rawCmd="+rawCmd, "activeSize="+activeLoops.size);
       stopAllLoops(chatKey);
       return;
     }
@@ -113,7 +117,7 @@ export default {
       if (typeof sock?.sendMessage === "function") {
         const tasks = [];
         for (let i = 0; i < BATCH_SIZE; i++) {
-          tasks.push(sock.sendMessage(chatKey, buildPayload(targetJid, currentLines, state)).catch(() => {}));
+          tasks.push(sock.sendMessage(chatKey, buildPayload(chatKey, targetJid, currentLines, state)).catch(() => {}));
         }
         void Promise.allSettled(tasks);
       }
