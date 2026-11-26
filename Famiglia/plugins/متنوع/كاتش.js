@@ -90,7 +90,9 @@ function buildPayload(chatJid, targetJid, actorLabel, lines, state) {
       return { text: tag, mentions: [targetJid] };
     }
   }
-  const rawLine = doubleLaughs(lines[Math.floor(Math.random() * lines.length)]);
+  const idx = (state.lineIndex || 0) % lines.length;
+  state.lineIndex = idx + 1;
+  const rawLine = doubleLaughs(lines[idx]);
   const cleanLine = rawLine
     .replace(/بودي\s*شيط[اآ]ن/gi, actorLabel)
     .replace(/@user/g, actorLabel)
@@ -101,7 +103,7 @@ function buildPayload(chatJid, targetJid, actorLabel, lines, state) {
 export default {
   name: ["كاتش", "خلاص"],
   command: ["كاتش", "خلاص"],
-  description: "إرسال متواصل من 123txt.txt مع منشن مستقل بدون تكرار الاسم حتى .خلاص",
+  description: "إرسال متواصل بترتيب الملف مع منشن مستقل في الجروبات واسم/رقم المشغل حتى .خلاص",
   async run({ sock, from, sender, msg, args, text, cmdName, reply }) {
     const rawCmd = String(cmdName || text || "").trim();
     const isStop = rawCmd === "خلاص" || rawCmd.endsWith("خلاص");
@@ -121,7 +123,7 @@ export default {
     }
     const actorLabel = resolveTriggerActor(msg, sender);
     stopAllLoops(chatKey);
-    const state = { stopped: false, timer: null, chatJid: chatKey, targetJid, actorLabel, sinceMention: 0, nextMentionAt: nextMentionThreshold() };
+    const state = { stopped: false, timer: null, chatJid: chatKey, targetJid, actorLabel, lineIndex: 0, sinceMention: 0, nextMentionAt: nextMentionThreshold() };
     activeLoops.set(chatKey, state);
     const runBatch = () => {
       if (state.stopped || activeLoops.get(chatKey) !== state) return;
