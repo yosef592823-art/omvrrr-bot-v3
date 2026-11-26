@@ -8,14 +8,10 @@ const GIRL_FILE = path.resolve(__dirname, "../../Corleone/data/ta7fel_girl.txt")
 
 const BATCH_SIZE = 1;
 const BATCH_DELAY_MS = 650;
-const LAUGH = "ه".repeat(74);
+const LONG_LAUGH = "ه".repeat(74);
 const LAUGH_EMOJIS = ["😂😂😂", "😅😅😅"];
 const activeLoops = new Map();
 const cache = new Map();
-
-function unifyLaughs(str) {
-  return String(str || "").replace(/ه{2,}[ةه]?/g, LAUGH);
-}
 
 function getContextInfo(msg) {
   return msg?.message?.extendedTextMessage?.contextInfo || msg?.message?.imageMessage?.contextInfo || msg?.message?.videoMessage?.contextInfo || msg?.message?.audioMessage?.contextInfo || msg?.message?.documentMessage?.contextInfo || msg?.message?.stickerMessage?.contextInfo || {};
@@ -54,7 +50,7 @@ function loadLines(filePath) {
   const st = fs.statSync(filePath);
   const hit = cache.get(filePath);
   if (hit && hit.mtimeMs === st.mtimeMs) return hit.lines;
-  const parsed = fs.readFileSync(filePath, "utf8").split(/\r?\n/).map(l => unifyLaughs(l.trim())).filter(Boolean);
+  const parsed = fs.readFileSync(filePath, "utf8").split(/\r?\n/).map(l => l.trim()).filter(Boolean);
   cache.set(filePath, { mtimeMs: st.mtimeMs, lines: parsed });
   return parsed;
 }
@@ -76,6 +72,10 @@ function nextMentionThreshold() {
   return 5 + Math.floor(Math.random() * 4);
 }
 
+function nextLongLaughThreshold() {
+  return 10 + Math.floor(Math.random() * 6);
+}
+
 function buildPayload(chatJid, targetJid, actorLabel, roasts, state) {
   if (String(chatJid || "").endsWith("@g.us") && targetJid) {
     state.sinceMention = (state.sinceMention || 0) + 1;
@@ -86,20 +86,27 @@ function buildPayload(chatJid, targetJid, actorLabel, roasts, state) {
       return { text: "@" + String(targetJid).split("@")[0], mentions: [targetJid] };
     }
   }
+  state.sinceLongLaugh = (state.sinceLongLaugh || 0) + 1;
+  if (!state.nextLongLaughAt) state.nextLongLaughAt = nextLongLaughThreshold();
+  if (state.sinceLongLaugh >= state.nextLongLaughAt) {
+    state.sinceLongLaugh = 0;
+    state.nextLongLaughAt = nextLongLaughThreshold();
+    return { text: LONG_LAUGH };
+  }
   if (Math.random() < 0.16) {
     const emoji = LAUGH_EMOJIS[Math.floor(Math.random() * LAUGH_EMOJIS.length)];
     return { text: emoji };
   }
   const idx = (state.lineIndex || 0) % roasts.length;
   state.lineIndex = idx + 1;
-  const line = unifyLaughs(roasts[idx]);
+  const line = roasts[idx];
   return { text: line.replace(/@user/g, actorLabel).trim() || line };
 }
 
 export default {
   name: ["كاتش", "كاتتش", "خلاص"],
   command: ["كاتش", "كاتتش", "خلاص"],
-  description: "إرسال متواصل بالترتيب (ذكر/بنت) مع إيموجي ضحك عشوائي ومنشن 5-8 في الجروبات حتى .خلاص",
+  description: "إرسال متواصل بالترتيب مع ضحك 74 هـ كل 10-15 رسالة ومنشن 5-8 في الجروبات حتى .خلاص",
   async run({ sock, from, sender, msg, args, text, cmdName, reply }) {
     const rawCmd = String(cmdName || text || "").trim();
     const chatKey = from || msg?.key?.remoteJid;
@@ -115,7 +122,7 @@ export default {
     if (!roasts.length) return await reply("⚠️ ملف الشتايم فارغ، أضف سطور بداخله أولاً.");
     const actorLabel = resolveTriggerActor(msg, sender);
     stopAllLoops(chatKey);
-    const state = { stopped: false, timer: null, chatJid: chatKey, targetJid, actorLabel, lineIndex: 0, sinceMention: 0, nextMentionAt: nextMentionThreshold() };
+    const state = { stopped: false, timer: null, chatJid: chatKey, targetJid, actorLabel, lineIndex: 0, sinceMention: 0, nextMentionAt: nextMentionThreshold(), sinceLongLaugh: 0, nextLongLaughAt: nextLongLaughThreshold() };
     activeLoops.set(chatKey, state);
     const runBatch = () => {
       if (state.stopped || activeLoops.get(chatKey) !== state) return;
