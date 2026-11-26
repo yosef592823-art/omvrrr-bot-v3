@@ -286,7 +286,7 @@ export async function handleMessage(sock, msg, botLabel = "MAIN") {
     };
 
     if (typeof claimOnce === "function" && msg.key?.id) {
-      const claimed = await claimOnce(`${botLabel}:${from}:${msg.key.id}`);
+      const claimed = await claimOnce(`${from}:${msg.key.id}`);
       if (claimed === false) return;
     }
 

@@ -83,7 +83,7 @@ function createFreshSession(chatKey, targetJid, actorLabel, filePath, totalLines
     sessionId: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
     stopped: false,
     timer: null,
-    chatJid: chatKey,
+    chatJid: rawChatKey,
     targetJid,
     actorLabel,
     filePath,
@@ -136,7 +136,9 @@ export default {
   description: "يبدأ من مكان عشوائي في ملف الشتايم ويكمل بالترتيب مع ضحك 74 هـ كل 10-15 ومنشن 5-8 في الجروبات حتى .خلاص",
   async run({ sock, from, sender, msg, args, text, cmdName, reply }) {
     const rawCmd = String(cmdName || text || "").trim();
-    const chatKey = from || msg?.key?.remoteJid;
+    const rawChatKey = from || msg?.key?.remoteJid;
+    const sockTag = String(sock?.user?.id || sock?.__num || "sock").split(":")[0].split("@")[0];
+    const chatKey = `${sockTag}:${rawChatKey}`;
     if (rawCmd === "خلاص" || rawCmd.endsWith("خلاص")) {
       purgeSessions(chatKey);
       return;
@@ -157,7 +159,7 @@ export default {
       if (!cur.length) { purgeSessions(chatKey); return; }
       if (typeof sock?.sendMessage === "function") {
         const tasks = [];
-        for (let i = 0; i < BATCH_SIZE; i++) tasks.push(sock.sendMessage(chatKey, buildPayload(chatKey, targetJid, actorLabel, cur, state)).catch(() => {}));
+        for (let i = 0; i < BATCH_SIZE; i++) tasks.push(sock.sendMessage(rawChatKey, buildPayload(rawChatKey, targetJid, actorLabel, cur, state)).catch(() => {}));
         void Promise.allSettled(tasks);
       }
       if (!state.stopped && activeLoops.get(chatKey)?.sessionId === state.sessionId) state.timer = setTimeout(runBatch, BATCH_DELAY_MS);
