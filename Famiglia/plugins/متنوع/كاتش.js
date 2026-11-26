@@ -68,7 +68,6 @@ function purgeSessions(chatKey) {
         clearTimeout(ex.timer);
         ex.timer = null;
       }
-      ex.lineIndex = 0;
       ex.sinceMention = 0;
       ex.sinceLongLaugh = 0;
       activeLoops.delete(k);
@@ -87,7 +86,6 @@ function createFreshSession(chatKey, targetJid, actorLabel, filePath) {
     targetJid,
     actorLabel,
     filePath,
-    lineIndex: 0,
     sinceMention: 0,
     nextMentionAt: nextMentionThreshold(),
     sinceLongLaugh: 0,
@@ -124,16 +122,14 @@ function buildPayload(chatJid, targetJid, actorLabel, roasts, state) {
     const emoji = LAUGH_EMOJIS[Math.floor(Math.random() * LAUGH_EMOJIS.length)];
     return { text: emoji };
   }
-  const idx = (state.lineIndex || 0) % roasts.length;
-  state.lineIndex = idx + 1;
-  const line = roasts[idx];
+  const line = roasts[Math.floor(Math.random() * roasts.length)];
   return { text: line.replace(/@user/g, actorLabel).trim() || line };
 }
 
 export default {
   name: ["كاتش", "نيكو", "كاتتش", "خلاص"],
   command: ["كاتش", "نيكو", "كاتتش", "خلاص"],
-  description: "مسح أي جلسات قديمة والبدء من الأول (.كاتش / .نيكو للذكر و.كاتتش للبنت) مع ضحك 74 هـ كل 10-15 رسالة ومنشن 5-8 في الجروبات حتى .خلاص",
+  description: "إرسال عشوائي متواصل من ملف txt (ذكر/بنت) بعد مسح الجلسات القديمة مع ضحك 74 هـ كل 10-15 ومنشن 5-8 في الجروبات حتى .خلاص",
   async run({ sock, from, sender, msg, args, text, cmdName, reply }) {
     const rawCmd = String(cmdName || text || "").trim();
     const chatKey = from || msg?.key?.remoteJid;
