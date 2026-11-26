@@ -103,7 +103,7 @@ function buildPayload(chatJid, targetJid, actorLabel, lines, state) {
 export default {
   name: ["كاتش", "خلاص"],
   command: ["كاتش", "خلاص"],
-  description: "إرسال متواصل بترتيب الملف مع منشن مستقل في الجروبات واسم/رقم المشغل حتى .خلاص",
+  description: "إرسال متواصل بالترتيب من أحدث 123txt.txt مع منشن مستقل في الجروبات واسم/رقم المشغل حتى .خلاص",
   async run({ sock, from, sender, msg, args, text, cmdName, reply }) {
     const rawCmd = String(cmdName || text || "").trim();
     const isStop = rawCmd === "خلاص" || rawCmd.endsWith("خلاص");
@@ -142,7 +142,7 @@ export default {
       if (!state.stopped && activeLoops.get(chatKey) === state) {
         state.timer = setTimeout(runBatch, BATCH_DELAY_MS);
       }
-    };
+    }
     state.timer = setTimeout(runBatch, 0);
   },
 };
