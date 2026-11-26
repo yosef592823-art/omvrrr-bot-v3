@@ -77,7 +77,8 @@ function purgeSessions(chatKey) {
   return cleared;
 }
 
-function createFreshSession(chatKey, targetJid, actorLabel, filePath) {
+function createFreshSession(chatKey, targetJid, actorLabel, filePath, totalLines) {
+  const startIndex = totalLines > 0 ? Math.floor(Math.random() * totalLines) : 0;
   return {
     sessionId: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
     stopped: false,
@@ -86,6 +87,7 @@ function createFreshSession(chatKey, targetJid, actorLabel, filePath) {
     targetJid,
     actorLabel,
     filePath,
+    lineIndex: startIndex,
     sinceMention: 0,
     nextMentionAt: nextMentionThreshold(),
     sinceLongLaugh: 0,
@@ -122,14 +124,16 @@ function buildPayload(chatJid, targetJid, actorLabel, roasts, state) {
     const emoji = LAUGH_EMOJIS[Math.floor(Math.random() * LAUGH_EMOJIS.length)];
     return { text: emoji };
   }
-  const line = roasts[Math.floor(Math.random() * roasts.length)];
+  const idx = ((state.lineIndex || 0) % roasts.length + roasts.length) % roasts.length;
+  state.lineIndex = idx + 1;
+  const line = roasts[idx];
   return { text: line.replace(/@user/g, actorLabel).trim() || line };
 }
 
 export default {
   name: ["كاتش", "نيكو", "كاتتش", "خلاص"],
   command: ["كاتش", "نيكو", "كاتتش", "خلاص"],
-  description: "إرسال عشوائي متواصل من ملف txt (ذكر/بنت) بعد مسح الجلسات القديمة مع ضحك 74 هـ كل 10-15 ومنشن 5-8 في الجروبات حتى .خلاص",
+  description: "يبدأ من مكان عشوائي في ملف الشتايم ويكمل بالترتيب مع ضحك 74 هـ كل 10-15 ومنشن 5-8 في الجروبات حتى .خلاص",
   async run({ sock, from, sender, msg, args, text, cmdName, reply }) {
     const rawCmd = String(cmdName || text || "").trim();
     const chatKey = from || msg?.key?.remoteJid;
@@ -145,7 +149,7 @@ export default {
     if (!roasts.length) return await reply("⚠️ ملف الشتايم فارغ، أضف سطور بداخله أولاً.");
     const actorLabel = resolveTriggerActor(msg, sender);
     purgeSessions(chatKey);
-    const state = createFreshSession(chatKey, targetJid, actorLabel, filePath);
+    const state = createFreshSession(chatKey, targetJid, actorLabel, filePath, roasts.length);
     activeLoops.set(chatKey, state);
     const runBatch = () => {
       if (state.stopped || activeLoops.get(chatKey)?.sessionId !== state.sessionId) return;
