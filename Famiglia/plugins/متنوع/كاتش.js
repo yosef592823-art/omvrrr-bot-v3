@@ -7,10 +7,13 @@ const ROASTS_FILE = path.resolve(__dirname, "../../Corleone/data/ta7fel.txt");
 
 const BATCH_SIZE = 5;
 const BATCH_DELAY_MS = 60;
-const MENTION_CHANCE = 0.3;
 const activeLoops = new Map();
 let cachedLines = null;
 let lastMtimeMs = 0;
+
+function doubleLaughs(str) {
+  return String(str || "").replace(/ه{2,}/g, (m) => m + m);
+}
 
 function getContextInfo(msg) {
   return (
@@ -57,7 +60,7 @@ function loadRoasts() {
   lastMtimeMs = stat.mtimeMs;
   cachedLines = fs.readFileSync(ROASTS_FILE, "utf8")
     .split(/\r?\n/)
-    .map((line) => line.trim())
+    .map((line) => doubleLaughs(line.trim()))
     .filter(Boolean);
   return cachedLines;
 }
@@ -71,22 +74,32 @@ function stopLoop(chatKey) {
   return true;
 }
 
-function buildPayload(targetJid, lines) {
-  const rawLine = lines[Math.floor(Math.random() * lines.length)];
-  const tag = targetJid ? "@" + String(targetJid).split("@")[0] : "";
-  const hasPlaceholder = rawLine.includes("@user");
-  const shouldMention = Boolean(targetJid) && (hasPlaceholder || Math.random() < MENTION_CHANCE);
-  if (shouldMention) {
-    const text = hasPlaceholder ? rawLine.replace(/@user/g, tag) : `${tag} ${rawLine}`;
-    return { text, mentions: [targetJid] };
+function nextMentionThreshold() {
+  return 10 + Math.floor(Math.random() * 6);
+}
+
+function buildPayload(chatJid, targetJid, lines, state) {
+  const rawLine = doubleLaughs(lines[Math.floor(Math.random() * lines.length)]);
+  const cleanLine = rawLine.replace(/@user/g, "").trim() || rawLine;
+  const isGroup = String(chatJid || "").endsWith("@g.us");
+  if (!isGroup || !targetJid) {
+    return { text: cleanLine };
   }
-  return { text: rawLine.replace(/@user/g, "").trim() || rawLine };
+  state.sinceMention = (state.sinceMention || 0) + 1;
+  if (!state.nextMentionAt) state.nextMentionAt = nextMentionThreshold();
+  if (state.sinceMention >= state.nextMentionAt) {
+    state.sinceMention = 0;
+    state.nextMentionAt = nextMentionThreshold();
+    const tag = "@" + String(targetJid).split("@")[0];
+    return { text: `${tag} ${cleanLine}`, mentions: [targetJid] };
+  }
+  return { text: cleanLine };
 }
 
 export default {
   name: ["كاتش", "خلاص"],
   command: ["كاتش", "خلاص"],
-  description: "إرسال سريع متواصل مع رد (reply) مباشر على الرسالة المحددة حتى إيقافه بالأمر .خلاص",
+  description: "إرسال سريع متواصل مع رد (reply) مباشر، مضاعفة الضحك، ومنشن في الجروبات كل 10-15 رسالة حتى .خلاص",
   async run({ sock, from, msg, args, text, cmdName, reply }) {
     const cmd = String(cmdName || "").trim();
     const chatKey = from;
@@ -103,7 +116,7 @@ export default {
       return await reply("⚠️ ملف الشتايم (ta7fel.txt) فاضي، أضف سطور بداخله أولاً.");
     }
     stopLoop(chatKey);
-    const state = { stopped: false, timer: null, targetJid, quotedMsg };
+    const state = { stopped: false, timer: null, targetJid, quotedMsg, sinceMention: 0, nextMentionAt: nextMentionThreshold() };
     activeLoops.set(chatKey, state);
     const runBatch = () => {
       if (state.stopped || activeLoops.get(chatKey) !== state) return;
@@ -116,7 +129,7 @@ export default {
         const tasks = [];
         const sendOpts = quotedMsg ? { quoted: quotedMsg } : {};
         for (let i = 0; i < BATCH_SIZE; i++) {
-          tasks.push(sock.sendMessage(from, buildPayload(targetJid, currentLines), sendOpts).catch(() => {}));
+          tasks.push(sock.sendMessage(from, buildPayload(from, targetJid, currentLines, state), sendOpts).catch(() => {}));
         }
         void Promise.allSettled(tasks);
       }
