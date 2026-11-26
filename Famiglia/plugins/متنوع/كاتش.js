@@ -131,8 +131,8 @@ function buildPayload(chatJid, targetJid, actorLabel, roasts, state) {
 }
 
 export default {
-  name: ["كاتش", "نيكو", "كاتتش", "خلاص"],
-  command: ["كاتش", "نيكو", "كاتتش", "خلاص"],
+  name: ["كاتش", "نيكو", "كاتتش", "ككسمك", "خلاص"],
+  command: ["كاتش", "نيكو", "كاتتش", "ككسمك", "خلاص"],
   description: "يبدأ من مكان عشوائي في ملف الشتايم ويكمل بالترتيب مع ضحك 74 هـ كل 10-15 ومنشن 5-8 في الجروبات حتى .خلاص",
   async run({ sock, from, sender, msg, args, text, cmdName, reply }) {
     const rawCmd = String(cmdName || text || "").trim();
