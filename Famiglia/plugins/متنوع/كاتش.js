@@ -4,15 +4,16 @@ import { fileURLToPath } from "url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROASTS_FILE = path.resolve(__dirname, "../../Corleone/data/ta7fel.txt");
+const GIRL_ROASTS_FILE = path.resolve(__dirname, "../../Corleone/data/ta7fel_girl.txt");
 
 const BATCH_SIZE = 1;
 const BATCH_DELAY_MS = 650;
+const LAUGH = "ه".repeat(80);
 const activeLoops = new Map();
-let cachedLines = null;
-let lastMtimeMs = 0;
+const cache = new Map();
 
-function doubleLaughs(str) {
-  return String(str || "").replace(/ه{2,}/g, (m) => m + m);
+function unifyLaughs(str) {
+  return String(str || "").replace(/ه{2,}[ةه]?/g, LAUGH);
 }
 
 function getContextInfo(msg) {
@@ -49,16 +50,21 @@ function resolveTargetJid(msg, from, args, text) {
   return null;
 }
 
-function loadRoasts() {
-  if (!fs.existsSync(ROASTS_FILE)) return [];
-  const stat = fs.statSync(ROASTS_FILE);
-  if (cachedLines && stat.mtimeMs === lastMtimeMs) return cachedLines;
-  lastMtimeMs = stat.mtimeMs;
-  cachedLines = fs.readFileSync(ROASTS_FILE, "utf8")
-    .split(/\r?\n/)
-    .map((line) => doubleLaughs(line.trim()))
-    .filter((line) => line && !/بودي\s*شيط[اآ]ن/i.test(line));
-  return cachedLines;
+function isFemaleTarget(msg, text, cmdName) {
+  const q = msg?.message?.extendedTextMessage?.contextInfo?.quotedMessage;
+  const qText = q?.conversation || q?.extendedTextMessage?.text || "";
+  const combined = `${cmdName || ""} ${text || ""} ${qText}`;
+  return /كاتتش|بنت|انثى|أنثى|يا\s*بت|شرموطة|عبيطة|هبلة/i.test(combined);
+}
+
+function loadFileLines(filePath) {
+  if (!fs.existsSync(filePath)) return [];
+  const stat = fs.statSync(filePath);
+  const prev = cache.get(filePath);
+  if (prev && prev.mtimeMs === stat.mtimeMs) return prev.lines;
+  const lines = fs.readFileSync(filePath, "utf8").split(/\r?\n/).map((line) => unifyLaughs(line.trim())).filter(Boolean);
+  cache.set(filePath, { mtimeMs: stat.mtimeMs, lines });
+  return lines;
 }
 
 function stopAllLoops(chatKey) {
@@ -86,30 +92,25 @@ function buildPayload(chatJid, targetJid, actorLabel, lines, state) {
     if (state.sinceMention >= state.nextMentionAt) {
       state.sinceMention = 0;
       state.nextMentionAt = nextMentionThreshold();
-      const tag = "@" + String(targetJid).split("@")[0];
-      return { text: tag, mentions: [targetJid] };
+      return { text: "@" + String(targetJid).split("@")[0], mentions: [targetJid] };
     }
   }
   const idx = (state.lineIndex || 0) % lines.length;
   state.lineIndex = idx + 1;
-  const rawLine = doubleLaughs(lines[idx]);
-  const cleanLine = rawLine
-    .replace(/بودي\s*شيط[اآ]ن/gi, actorLabel)
-    .replace(/@user/g, actorLabel)
-    .trim() || rawLine;
-  return { text: cleanLine };
+  const rawLine = unifyLaughs(lines[idx]);
+  return { text: rawLine.replace(/@user/g, actorLabel).trim() || rawLine };
 }
 
 export default {
-  name: ["كاتش", "خلاص"],
-  command: ["كاتش", "خلاص"],
-  description: "إرسال متواصل بالترتيب من أحدث 123txt.txt مع منشن مستقل في الجروبات واسم/رقم المشغل حتى .خلاص",
+  name: ["كاتش", "كاتتش", "خلاص"],
+  command: ["كاتش", "كاتتش", "خلاص"],
+  description: "إرسال متواصل بالترتيب (ذكر/بنت) مع ضحك موحد ومنشن مستقل في الجروبات حتى .خلاص",
   async run({ sock, from, sender, msg, args, text, cmdName, reply }) {
     const rawCmd = String(cmdName || text || "").trim();
     const isStop = rawCmd === "خلاص" || rawCmd.endsWith("خلاص");
     const chatKey = from || msg?.key?.remoteJid;
     if (isStop) {
-      console.error("[DBG-STOP]", "chatKey="+chatKey, "rawCmd="+rawCmd, "activeSize="+activeLoops.size);
+      console.error("[DBG-STOP]", "chatKey=" + chatKey, "rawCmd=" + rawCmd, "activeSize=" + activeLoops.size);
       stopAllLoops(chatKey);
       return;
     }
@@ -117,9 +118,11 @@ export default {
     if (!targetJid) {
       return await reply("*اعمل/ي ريب علي اللبوة/المتناكه الي هتتهزق 😜*");
     }
-    const lines = loadRoasts();
+    const useGirl = isFemaleTarget(msg, text, cmdName);
+    const targetFile = useGirl && fs.existsSync(GIRL_ROASTS_FILE) ? GIRL_ROASTS_FILE : ROASTS_FILE;
+    const lines = loadFileLines(targetFile);
     if (lines.length === 0) {
-      return await reply("⚠️ ملف الشتايم (ta7fel.txt) فاضي، أضف سطور بداخله أولاً.");
+      return await reply("⚠️ ملف الشتايم فارغ، أضف سطور بداخله أولاً.");
     }
     const actorLabel = resolveTriggerActor(msg, sender);
     stopAllLoops(chatKey);
@@ -127,7 +130,7 @@ export default {
     activeLoops.set(chatKey, state);
     const runBatch = () => {
       if (state.stopped || activeLoops.get(chatKey) !== state) return;
-      const currentLines = cachedLines && cachedLines.length ? cachedLines : loadRoasts();
+      const currentLines = loadFileLines(targetFile);
       if (!currentLines.length) {
         stopAllLoops(chatKey);
         return;
@@ -142,7 +145,7 @@ export default {
       if (!state.stopped && activeLoops.get(chatKey) === state) {
         state.timer = setTimeout(runBatch, BATCH_DELAY_MS);
       }
-    }
+    };
     state.timer = setTimeout(runBatch, 0);
   },
 };
