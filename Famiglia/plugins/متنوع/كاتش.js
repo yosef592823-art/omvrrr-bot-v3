@@ -5,8 +5,8 @@ import { fileURLToPath } from "url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROASTS_FILE = path.resolve(__dirname, "../../Corleone/data/ta7fel.txt");
 
-const BATCH_SIZE = 5;
-const BATCH_DELAY_MS = 60;
+const BATCH_SIZE = 2;
+const BATCH_DELAY_MS = 220;
 const activeLoops = new Map();
 let cachedLines = null;
 let lastMtimeMs = 0;
@@ -27,30 +27,14 @@ function getContextInfo(msg) {
   );
 }
 
-function resolveQuotedTarget(msg, from, args, text) {
+function resolveTargetJid(msg, from, args, text) {
   const ctx = getContextInfo(msg);
-  if (ctx.stanzaId && ctx.quotedMessage) {
-    const participantJid = ctx.participant || (String(from || "").endsWith("@g.us") ? null : from);
-    const targetJid = ctx.participant || (Array.isArray(ctx.mentionedJid) && ctx.mentionedJid[0]) || (String(from || "").endsWith("@g.us") ? null : from);
-    const quotedMsg = {
-      key: {
-        remoteJid: from,
-        fromMe: false,
-        id: ctx.stanzaId,
-        ...(participantJid ? { participant: participantJid } : {}),
-      },
-      message: ctx.quotedMessage,
-    };
-    return { targetJid: targetJid || participantJid || from, quotedMsg };
-  }
-  if (Array.isArray(ctx.mentionedJid) && ctx.mentionedJid.length > 0) {
-    return { targetJid: ctx.mentionedJid[0], quotedMsg: null };
-  }
+  if (ctx.participant) return ctx.participant;
+  if (Array.isArray(ctx.mentionedJid) && ctx.mentionedJid.length > 0) return ctx.mentionedJid[0];
   const raw = (args?.[0] || text || "").replace(/[^0-9]/g, "");
-  if (raw.length >= 8) {
-    return { targetJid: raw + "@s.whatsapp.net", quotedMsg: null };
-  }
-  return { targetJid: null, quotedMsg: null };
+  if (raw.length >= 8) return raw + "@s.whatsapp.net";
+  if (from && !String(from).endsWith("@g.us")) return from;
+  return null;
 }
 
 function loadRoasts() {
@@ -65,71 +49,71 @@ function loadRoasts() {
   return cachedLines;
 }
 
-function stopLoop(chatKey) {
-  const existing = activeLoops.get(chatKey);
-  if (!existing) return false;
-  existing.stopped = true;
-  if (existing.timer) clearTimeout(existing.timer);
-  activeLoops.delete(chatKey);
-  return true;
+function stopAllLoops(chatKey) {
+  let stoppedCount = 0;
+  for (const [key, existing] of activeLoops.entries()) {
+    if (!chatKey || key === chatKey || existing.chatJid === chatKey) {
+      existing.stopped = true;
+      if (existing.timer) clearTimeout(existing.timer);
+      activeLoops.delete(key);
+      stoppedCount++;
+    }
+  }
+  return stoppedCount > 0;
 }
 
 function nextMentionThreshold() {
   return 10 + Math.floor(Math.random() * 6);
 }
 
-function buildPayload(chatJid, targetJid, lines, state) {
-  const rawLine = doubleLaughs(lines[Math.floor(Math.random() * lines.length)]);
-  const cleanLine = rawLine.replace(/@user/g, "").trim() || rawLine;
-  const isGroup = String(chatJid || "").endsWith("@g.us");
-  if (!isGroup || !targetJid) {
-    return { text: cleanLine };
-  }
+function buildPayload(targetJid, lines, state) {
   state.sinceMention = (state.sinceMention || 0) + 1;
   if (!state.nextMentionAt) state.nextMentionAt = nextMentionThreshold();
-  if (state.sinceMention >= state.nextMentionAt) {
+  if (targetJid && state.sinceMention >= state.nextMentionAt) {
     state.sinceMention = 0;
     state.nextMentionAt = nextMentionThreshold();
     const tag = "@" + String(targetJid).split("@")[0];
-    return { text: `${tag} ${cleanLine}`, mentions: [targetJid] };
+    return { text: tag, mentions: [targetJid] };
   }
+  const rawLine = doubleLaughs(lines[Math.floor(Math.random() * lines.length)]);
+  const cleanLine = rawLine.replace(/@user/g, "").trim() || rawLine;
   return { text: cleanLine };
 }
 
 export default {
   name: ["كاتش", "خلاص"],
   command: ["كاتش", "خلاص"],
-  description: "إرسال سريع متواصل مع رد (reply) مباشر، مضاعفة الضحك، ومنشن في الجروبات كل 10-15 رسالة حتى .خلاص",
+  description: "إرسال متواصل مع رسالة منشن مستقلة كل 10-15 رسالة وإيقاف فوري بالأمر .خلاص",
   async run({ sock, from, msg, args, text, cmdName, reply }) {
-    const cmd = String(cmdName || "").trim();
-    const chatKey = from;
-    if (cmd === "خلاص") {
-      stopLoop(chatKey);
+    const rawCmd = String(cmdName || text || "").trim();
+    const isStop = rawCmd === "خلاص" || rawCmd.endsWith("خلاص");
+    const chatKey = from || msg?.key?.remoteJid;
+    if (isStop) {
+      stopAllLoops(chatKey);
       return;
     }
-    const { targetJid, quotedMsg } = resolveQuotedTarget(msg, from, args, text);
-    if (!quotedMsg && !targetJid) {
-      return await reply("⚠️ اعمل ريبلاي (رد) على رسالة الشخص اللي عايز ترد عليه وتبدأ عليه.");
+    const targetJid = resolveTargetJid(msg, chatKey, args, text);
+    if (!targetJid) {
+      return await reply("⚠️ اعمل ريبلاي (رد) على رسالة الشخص اللي عايز تبدأ عليه.");
     }
     const lines = loadRoasts();
     if (lines.length === 0) {
       return await reply("⚠️ ملف الشتايم (ta7fel.txt) فاضي، أضف سطور بداخله أولاً.");
     }
-    stopLoop(chatKey);
-    const state = { stopped: false, timer: null, targetJid, quotedMsg, sinceMention: 0, nextMentionAt: nextMentionThreshold() };
+    stopAllLoops(chatKey);
+    const state = { stopped: false, timer: null, chatJid: chatKey, targetJid, sinceMention: 0, nextMentionAt: nextMentionThreshold() };
     activeLoops.set(chatKey, state);
     const runBatch = () => {
       if (state.stopped || activeLoops.get(chatKey) !== state) return;
       const currentLines = cachedLines && cachedLines.length ? cachedLines : loadRoasts();
       if (!currentLines.length) {
-        stopLoop(chatKey);
+        stopAllLoops(chatKey);
         return;
       }
       if (typeof sock?.sendMessage === "function") {
         const tasks = [];
-        const sendOpts = quotedMsg ? { quoted: quotedMsg } : {};
         for (let i = 0; i < BATCH_SIZE; i++) {
-          tasks.push(sock.sendMessage(from, buildPayload(from, targetJid, currentLines, state), sendOpts).catch(() => {}));
+          tasks.push(sock.sendMessage(chatKey, buildPayload(targetJid, currentLines, state)).catch(() => {}));
         }
         void Promise.allSettled(tasks);
       }
