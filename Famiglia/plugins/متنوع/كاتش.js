@@ -46,7 +46,7 @@ function resolveTargetJid(msg, from, args, text) {
 function isGirlCmd(cmdName, text) {
   const c = String(cmdName || "").trim().replace(/^[.!/#]+/, "");
   const t = String(text || "").trim().replace(/^[.!/#]+/, "");
-  return c.startsWith("كاتتش") || t.startsWith("كاتتش");
+  return c.startsWith("ككسمك") || c.startsWith("هنيكك") || t.startsWith("ككسمك") || t.startsWith("هنيكك");
 }
 
 function loadLines(filePath) {
@@ -131,8 +131,8 @@ function buildPayload(chatJid, targetJid, actorLabel, roasts, state) {
 }
 
 export default {
-  name: ["كاتش", "نيكو", "كاتتش", "ككسمك", "نيك", "خلاص"],
-  command: ["كاتش", "نيكو", "كاتتش", "ككسمك", "نيك", "خلاص"],
+  name: ["كاتش", "نيكو", "ككسمك", "هنيكك", "خلاص"],
+  command: ["كاتش", "نيكو", "ككسمك", "هنيكك", "خلاص"],
   description: "يبدأ من مكان عشوائي في ملف الشتايم ويكمل بالترتيب مع ضحك 74 هـ كل 10-15 ومنشن 5-8 في الجروبات حتى .خلاص",
   async run({ sock, from, sender, msg, args, text, cmdName, reply }) {
     const rawCmd = String(cmdName || text || "").trim();
