@@ -13,6 +13,10 @@ const LAUGH_EMOJIS = ["😂😂😂", "😅😅😅"];
 const activeLoops = new Map();
 const cache = new Map();
 
+function isPureLaughLine(str) {
+  return /^ه{3,}[ةه]?$/.test(String(str || "").trim());
+}
+
 function getContextInfo(msg) {
   return msg?.message?.extendedTextMessage?.contextInfo || msg?.message?.imageMessage?.contextInfo || msg?.message?.videoMessage?.contextInfo || msg?.message?.audioMessage?.contextInfo || msg?.message?.documentMessage?.contextInfo || msg?.message?.stickerMessage?.contextInfo || {};
 }
@@ -50,7 +54,7 @@ function loadLines(filePath) {
   const st = fs.statSync(filePath);
   const hit = cache.get(filePath);
   if (hit && hit.mtimeMs === st.mtimeMs) return hit.lines;
-  const parsed = fs.readFileSync(filePath, "utf8").split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  const parsed = fs.readFileSync(filePath, "utf8").split(/\r?\n/).map(l => l.trim()).filter(l => l && !isPureLaughLine(l));
   cache.set(filePath, { mtimeMs: st.mtimeMs, lines: parsed });
   return parsed;
 }
@@ -104,9 +108,9 @@ function buildPayload(chatJid, targetJid, actorLabel, roasts, state) {
 }
 
 export default {
-  name: ["كاتش", "كاتتش", "خلاص"],
-  command: ["كاتش", "كاتتش", "خلاص"],
-  description: "إرسال متواصل بالترتيب مع ضحك 74 هـ كل 10-15 رسالة ومنشن 5-8 في الجروبات حتى .خلاص",
+  name: ["كاتش", "نيكو", "كاتتش", "خلاص"],
+  command: ["كاتش", "نيكو", "كاتتش", "خلاص"],
+  description: "إرسال متواصل بالترتيب (.كاتش / .نيكو للذكر و.كاتتش للبنت) مع ضحك 74 هـ كل 10-15 رسالة ومنشن 5-8 في الجروبات حتى .خلاص",
   async run({ sock, from, sender, msg, args, text, cmdName, reply }) {
     const rawCmd = String(cmdName || text || "").trim();
     const chatKey = from || msg?.key?.remoteJid;
@@ -134,7 +138,7 @@ export default {
         void Promise.allSettled(tasks);
       }
       if (!state.stopped && activeLoops.get(chatKey) === state) state.timer = setTimeout(runBatch, BATCH_DELAY_MS);
-    }
+    };
     state.timer = setTimeout(runBatch, 0);
   },
 };
