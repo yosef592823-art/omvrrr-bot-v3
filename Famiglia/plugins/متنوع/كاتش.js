@@ -7,7 +7,7 @@ const MALE_FILE = path.resolve(__dirname, "../../Corleone/data/ta7fel.txt");
 const GIRL_FILE = path.resolve(__dirname, "../../Corleone/data/ta7fel_girl.txt");
 
 const BATCH_SIZE = 1;
-const BATCH_DELAY_MS = 650;
+const BATCH_DELAY_MS = 520;
 const LONG_LAUGH = "ه".repeat(74);
 const LAUGH_EMOJIS = ["😂😂😂", "😅😅😅"];
 const activeLoops = new Map();
