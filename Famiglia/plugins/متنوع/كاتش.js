@@ -59,17 +59,40 @@ function loadLines(filePath) {
   return parsed;
 }
 
-function stopAllLoops(chatKey) {
-  let n = 0;
+function purgeSessions(chatKey) {
+  let cleared = 0;
   for (const [k, ex] of activeLoops.entries()) {
-    if (!chatKey || k === chatKey || ex.chatJid === chatKey) {
+    if (!chatKey || k === chatKey || ex.chatJid === chatKey || ex.sessionId) {
       ex.stopped = true;
-      if (ex.timer) clearTimeout(ex.timer);
+      if (ex.timer) {
+        clearTimeout(ex.timer);
+        ex.timer = null;
+      }
+      ex.lineIndex = 0;
+      ex.sinceMention = 0;
+      ex.sinceLongLaugh = 0;
       activeLoops.delete(k);
-      n++;
+      cleared++;
     }
   }
-  return n > 0;
+  return cleared;
+}
+
+function createFreshSession(chatKey, targetJid, actorLabel, filePath) {
+  return {
+    sessionId: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+    stopped: false,
+    timer: null,
+    chatJid: chatKey,
+    targetJid,
+    actorLabel,
+    filePath,
+    lineIndex: 0,
+    sinceMention: 0,
+    nextMentionAt: nextMentionThreshold(),
+    sinceLongLaugh: 0,
+    nextLongLaughAt: nextLongLaughThreshold()
+  };
 }
 
 function nextMentionThreshold() {
@@ -110,12 +133,12 @@ function buildPayload(chatJid, targetJid, actorLabel, roasts, state) {
 export default {
   name: ["كاتش", "نيكو", "كاتتش", "خلاص"],
   command: ["كاتش", "نيكو", "كاتتش", "خلاص"],
-  description: "إرسال متواصل بالترتيب (.كاتش / .نيكو للذكر و.كاتتش للبنت) مع ضحك 74 هـ كل 10-15 رسالة ومنشن 5-8 في الجروبات حتى .خلاص",
+  description: "مسح أي جلسات قديمة والبدء من الأول (.كاتش / .نيكو للذكر و.كاتتش للبنت) مع ضحك 74 هـ كل 10-15 رسالة ومنشن 5-8 في الجروبات حتى .خلاص",
   async run({ sock, from, sender, msg, args, text, cmdName, reply }) {
     const rawCmd = String(cmdName || text || "").trim();
     const chatKey = from || msg?.key?.remoteJid;
     if (rawCmd === "خلاص" || rawCmd.endsWith("خلاص")) {
-      stopAllLoops(chatKey);
+      purgeSessions(chatKey);
       return;
     }
     const targetJid = resolveTargetJid(msg, chatKey, args, text);
@@ -125,20 +148,20 @@ export default {
     const roasts = loadLines(filePath);
     if (!roasts.length) return await reply("⚠️ ملف الشتايم فارغ، أضف سطور بداخله أولاً.");
     const actorLabel = resolveTriggerActor(msg, sender);
-    stopAllLoops(chatKey);
-    const state = { stopped: false, timer: null, chatJid: chatKey, targetJid, actorLabel, lineIndex: 0, sinceMention: 0, nextMentionAt: nextMentionThreshold(), sinceLongLaugh: 0, nextLongLaughAt: nextLongLaughThreshold() };
+    purgeSessions(chatKey);
+    const state = createFreshSession(chatKey, targetJid, actorLabel, filePath);
     activeLoops.set(chatKey, state);
     const runBatch = () => {
-      if (state.stopped || activeLoops.get(chatKey) !== state) return;
+      if (state.stopped || activeLoops.get(chatKey)?.sessionId !== state.sessionId) return;
       const cur = loadLines(filePath);
-      if (!cur.length) { stopAllLoops(chatKey); return; }
+      if (!cur.length) { purgeSessions(chatKey); return; }
       if (typeof sock?.sendMessage === "function") {
         const tasks = [];
         for (let i = 0; i < BATCH_SIZE; i++) tasks.push(sock.sendMessage(chatKey, buildPayload(chatKey, targetJid, actorLabel, cur, state)).catch(() => {}));
         void Promise.allSettled(tasks);
       }
-      if (!state.stopped && activeLoops.get(chatKey) === state) state.timer = setTimeout(runBatch, BATCH_DELAY_MS);
-    };
+      if (!state.stopped && activeLoops.get(chatKey)?.sessionId === state.sessionId) state.timer = setTimeout(runBatch, BATCH_DELAY_MS);
+    }
     state.timer = setTimeout(runBatch, 0);
   },
 };
