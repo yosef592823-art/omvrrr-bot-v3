@@ -14,6 +14,7 @@ const PORT = Number(process.env.PORT || 8080);
 const BASE_SESSIONS_DIR = path.resolve("sessions");
 const MAIN_AUTH_DIR = path.join(BASE_SESSIONS_DIR, "main");
 const CODE_TTL_MS = 20000;
+const RESPAWN_COOLDOWN_MS = 10000;
 
 fs.mkdirSync(MAIN_AUTH_DIR, { recursive: true });
 
@@ -26,10 +27,52 @@ let activePhone = null;
 let statusText = "كود";
 let mainBotStarted = false;
 let mainBotHandedOff = false;
+let lastMainExitAt = 0;
 
 let extraQrSession = null;
 const extraSessions = new Map();
 const extraBotProcesses = new Map();
+const extraLastExitAt = new Map();
+
+function hasValidCreds(dir) {
+  try {
+    const credsPath = path.join(dir, "creds.json");
+    if (!fs.existsSync(credsPath)) return false;
+    const raw = fs.readFileSync(credsPath, "utf8");
+    if (!raw || !raw.trim()) return false;
+    const parsed = JSON.parse(raw);
+    return Boolean(parsed && typeof parsed === "object" && (parsed.me || parsed.registered !== undefined));
+  } catch (_) {
+    return false;
+  }
+}
+
+function sanitizePhone(raw) {
+  return String(raw || "").replace(/\D/g, "");
+}
+
+function formatPairingCode(code) {
+  const clean = String(code || "").replace(/[^A-Za-z0-9]/g, "").toUpperCase();
+  return clean || null;
+}
+
+function cleanDir(dir) {
+  try {
+    fs.rmSync(dir, { recursive: true, force: true });
+  } catch (_) {}
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+  } catch (_) {}
+}
+
+function getStatusCode(lastDisconnect) {
+  return (
+    lastDisconnect?.error?.output?.statusCode ||
+    lastDisconnect?.error?.statusCode ||
+    lastDisconnect?.error?.data?.statusCode ||
+    null
+  );
+}
 
 function setPairingCodeValue(code, phone = null) {
   latestPairingCode = code || null;
@@ -52,42 +95,13 @@ function consumeCurrentPairingCode() {
     clearPairingCodeValue();
     return null;
   }
-  const code = latestPairingCode;
-  clearPairingCodeValue();
-  return code;
-}
-
-function sanitizePhone(input) {
-  return String(input || "").replace(/[^0-9]/g, "");
-}
-
-function formatPairingCode(rawCode) {
-  const cleaned = String(rawCode || "")
-    .replace(/[^A-Za-z0-9]/g, "")
-    .toUpperCase();
-  if (!cleaned) return "";
-  return cleaned.match(/.{1,4}/g)?.join("-") || cleaned;
-}
-
-function getStatusCode(lastDisconnect) {
-  return (
-    lastDisconnect?.error?.output?.statusCode ||
-    lastDisconnect?.error?.data?.statusCode ||
-    lastDisconnect?.error?.code
-  );
-}
-
-function cleanDir(dirPath) {
-  try {
-    fs.rmSync(dirPath, { recursive: true, force: true });
-  } catch (_) {}
-  fs.mkdirSync(dirPath, { recursive: true });
+  return latestPairingCode;
 }
 
 function listSavedNumbers() {
   const numbers = [];
   try {
-    if (fs.existsSync(path.join(MAIN_AUTH_DIR, "creds.json"))) {
+    if (hasValidCreds(MAIN_AUTH_DIR)) {
       numbers.push({
         id: "main",
         label: "MAIN",
@@ -97,24 +111,32 @@ function listSavedNumbers() {
     const entries = fs.readdirSync(BASE_SESSIONS_DIR, { withFileTypes: true });
     for (const entry of entries) {
       if (entry.isDirectory() && entry.name !== "main" && /^\d{7,}$/.test(entry.name)) {
-        const hasCreds = fs.existsSync(path.join(BASE_SESSIONS_DIR, entry.name, "creds.json"));
+        const sessionPath = path.join(BASE_SESSIONS_DIR, entry.name);
+        const hasCreds = hasValidCreds(sessionPath);
         const live = extraSessions.get(entry.name);
         const proc = extraBotProcesses.get(entry.name);
-        numbers.push({
-          id: entry.name,
-          label: `+${entry.name}`,
-          connected: Boolean(live?.connected || proc || hasCreds),
-        });
+        if (hasCreds || live || proc) {
+          numbers.push({
+            id: entry.name,
+            label: `+${entry.name}`,
+            connected: Boolean(live?.connected || proc || hasCreds),
+          });
+        }
       }
     }
   } catch (_) {}
   return numbers;
 }
 
-function spawnBotForSession(sessionId, sessionDir) {
+function spawnBotForSession(sessionId, sessionDir, { requireCreds = false } = {}) {
   if (!fs.existsSync("index.js")) return;
+  if (requireCreds && !hasValidCreds(sessionDir)) return;
+
   if (sessionId === "main") {
     if (mainBotStarted) return;
+    const sinceLastExit = Date.now() - lastMainExitAt;
+    if (lastMainExitAt > 0 && sinceLastExit < RESPAWN_COOLDOWN_MS) return;
+
     mainBotStarted = true;
     mainBotHandedOff = true;
     statusText = "كود";
@@ -128,6 +150,7 @@ function spawnBotForSession(sessionId, sessionDir) {
       cwd: process.cwd(),
     });
     ch.on("exit", () => {
+      lastMainExitAt = Date.now();
       mainBotStarted = false;
       statusText = "كود";
     });
@@ -135,6 +158,9 @@ function spawnBotForSession(sessionId, sessionDir) {
   }
 
   if (extraBotProcesses.has(sessionId)) return;
+  const prevExit = extraLastExitAt.get(sessionId) || 0;
+  if (prevExit > 0 && Date.now() - prevExit < RESPAWN_COOLDOWN_MS) return;
+
   const ch = spawn(process.execPath, ["index.js"], {
     stdio: "inherit",
     env: {
@@ -147,6 +173,7 @@ function spawnBotForSession(sessionId, sessionDir) {
   });
   extraBotProcesses.set(sessionId, ch);
   ch.on("exit", () => {
+    extraLastExitAt.set(sessionId, Date.now());
     extraBotProcesses.delete(sessionId);
   });
 }
@@ -218,7 +245,7 @@ async function startExtraQrSession(_retry = 0) {
       } catch (_) {}
       extraQrSession = null;
       setTimeout(() => {
-        spawnBotForSession(finalId, finalDir);
+        spawnBotForSession(finalId, finalDir, { requireCreds: true });
       }, 1500);
       return;
     }
@@ -233,6 +260,7 @@ async function startExtraQrSession(_retry = 0) {
         extraQrSession = null;
         return;
       }
+
       if (!qrState.restarting && _retry < 3) {
         qrState.restarting = true;
         setTimeout(() => {
@@ -354,7 +382,7 @@ async function startExtraNumberSession(phone, _postPairRestarts = 0) {
         if (typeof extraSock.end === "function") extraSock.end(undefined);
       } catch (_) {}
       setTimeout(() => {
-        spawnBotForSession(clean, dir);
+        spawnBotForSession(clean, dir, { requireCreds: true });
       }, 1500);
       return;
     }
@@ -478,7 +506,7 @@ async function initSocket() {
         } catch (_) {}
         await closePairingSocket();
         setTimeout(() => {
-          spawnBotForSession("main", MAIN_AUTH_DIR);
+          spawnBotForSession("main", MAIN_AUTH_DIR, { requireCreds: true });
         }, 1500);
         return;
       }
@@ -810,7 +838,7 @@ server.listen(PORT, "0.0.0.0", () => {
   initSocket();
   for (const s of listSavedNumbers()) {
     if (s.id !== "main" && /^\d{7,}$/.test(s.id)) {
-      spawnBotForSession(s.id, path.join(BASE_SESSIONS_DIR, s.id));
+      spawnBotForSession(s.id, path.join(BASE_SESSIONS_DIR, s.id), { requireCreds: true });
     }
   }
 });
