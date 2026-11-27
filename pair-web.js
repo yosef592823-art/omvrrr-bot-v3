@@ -165,7 +165,13 @@ function spawnBotForSession(sessionId, sessionDir, { requireCreds = false } = {}
     ch.on("exit", () => {
       lastMainExitAt = Date.now();
       mainBotStarted = false;
+      mainBotHandedOff = false;
       statusText = "كود";
+      if (hasValidCreds(MAIN_AUTH_DIR)) {
+        setTimeout(() => {
+          spawnBotForSession("main", MAIN_AUTH_DIR, { requireCreds: true });
+        }, RESPAWN_COOLDOWN_MS);
+      }
     });
     return;
   }
