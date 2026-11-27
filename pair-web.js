@@ -36,12 +36,25 @@ const extraLastExitAt = new Map();
 
 function hasValidCreds(dir) {
   try {
+    if (!fs.existsSync(dir)) return false;
+
+    const authDbPath = path.join(dir, "auth.db");
+    if (fs.existsSync(authDbPath)) {
+      const stat = fs.statSync(authDbPath);
+      if (stat && stat.isFile() && stat.size > 0) {
+        return true;
+      }
+    }
+
     const credsPath = path.join(dir, "creds.json");
-    if (!fs.existsSync(credsPath)) return false;
-    const raw = fs.readFileSync(credsPath, "utf8");
-    if (!raw || !raw.trim()) return false;
-    const parsed = JSON.parse(raw);
-    return Boolean(parsed && typeof parsed === "object" && (parsed.me || parsed.registered !== undefined));
+    if (fs.existsSync(credsPath)) {
+      const raw = fs.readFileSync(credsPath, "utf8");
+      if (!raw || !raw.trim()) return false;
+      const parsed = JSON.parse(raw);
+      return Boolean(parsed && typeof parsed === "object" && (parsed.me || parsed.registered !== undefined));
+    }
+
+    return false;
   } catch (_) {
     return false;
   }
@@ -809,7 +822,7 @@ const server = http.createServer((req, res) => {
           sock &&
           typeof sock.requestPairingCode === "function" &&
           socketConnected &&
-          !fs.existsSync(path.join(MAIN_AUTH_DIR, "creds.json"))
+          !hasValidCreds(MAIN_AUTH_DIR)
         ) {
           const rawCode = await sock.requestPairingCode(clean);
           const formattedCode = formatPairingCode(rawCode);
