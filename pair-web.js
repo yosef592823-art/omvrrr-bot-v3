@@ -1,3 +1,5 @@
+process.on("unhandledRejection", (e) => console.error("[PAIR_WEB UNHANDLED_REJECTION]", e));
+process.on("uncaughtException", (e) => console.error("[PAIR_WEB UNCAUGHT]", e));
 import http from "http";
 import fs from "fs";
 import path from "path";
@@ -162,7 +164,7 @@ function spawnBotForSession(sessionId, sessionDir, { requireCreds = false } = {}
       },
       cwd: process.cwd(),
     });
-    ch.on("exit", () => {
+    ch.on("exit", (code, signal) => { console.error("[CHILD EXIT]", { sessionId, code, signal });
       lastMainExitAt = Date.now();
       mainBotStarted = false;
       mainBotHandedOff = false;
@@ -191,7 +193,7 @@ function spawnBotForSession(sessionId, sessionDir, { requireCreds = false } = {}
     cwd: process.cwd(),
   });
   extraBotProcesses.set(sessionId, ch);
-  ch.on("exit", () => {
+  ch.on("exit", (code, signal) => { console.error("[CHILD EXIT]", { sessionId, code, signal });
     extraLastExitAt.set(sessionId, Date.now());
     extraBotProcesses.delete(sessionId);
   });
