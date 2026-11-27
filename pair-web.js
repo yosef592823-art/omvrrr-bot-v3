@@ -857,9 +857,10 @@ const server = http.createServer((req, res) => {
 server.listen(PORT, "0.0.0.0", () => {
   console.log(`PAIR_WEB_RUNNING on http://0.0.0.0:${PORT}`);
   initSocket();
-  for (const s of listSavedNumbers()) {
-    if (s.id !== "main" && /^\d{7,}$/.test(s.id)) {
+  const extraSaved = listSavedNumbers().filter((s) => s.id !== "main" && /^\d{7,}$/.test(s.id));
+  extraSaved.forEach((s, idx) => {
+    setTimeout(() => {
       spawnBotForSession(s.id, path.join(BASE_SESSIONS_DIR, s.id), { requireCreds: true });
-    }
-  }
+    }, 2500 * (idx + 1));
+  });
 });
