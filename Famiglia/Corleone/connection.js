@@ -426,8 +426,7 @@ export async function createConnection({
   } catch (e) {
     closeDb();
     log.error(`[${botLabel}] فشل إنشاء الاتصال: ${e.message}`);
-    if (_attempt < config.maxReconnectAttempts) return reconnect({});
-    return;
+    return reconnect({ delayBeforeMs: Math.min(config.reconnectDelay * Math.max(_attempt + 1, 1), 30000) });
   }
 
   sock.sessionDir = sessionDir;
@@ -527,12 +526,9 @@ export async function createConnection({
         return reconnect({ resetAttempt: true, delayBeforeMs: RESTART_DELAY_MS });
       }
 
-      if (_attempt < config.maxReconnectAttempts) {
-        log.info(`[${botLabel}] إعادة الاتصال (${_attempt + 1}/${config.maxReconnectAttempts})...`);
-        reconnect({});
-      } else {
-        log.error(`[${botLabel}] استُنفدت محاولات إعادة الاتصال.`);
-      }
+      const nextDelay = Math.min(config.reconnectDelay * Math.max(_attempt + 1, 1), 30000);
+        log.info(`[${botLabel}] إعادة الاتصال (المحاولة ${_attempt + 1}) بعد ${nextDelay / 1000} ث...`);
+        reconnect({ delayBeforeMs: nextDelay });
     }
   });
 
