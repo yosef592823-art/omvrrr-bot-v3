@@ -1,5 +1,3 @@
-import fs from "fs";
-import path from "path";
 import { requestSubbotCode, activeBots } from "../../Corleone/subbotManager.js";
 import { jidNormalizedUser } from "@whiskeysockets/baileys";
 
@@ -13,30 +11,6 @@ function extractPhoneFromJid(jid) {
   if (norm.endsWith("@lid")) return "";
   const num = norm.split("@")[0].split(":")[0].replace(/\D/g, "");
   return num.length >= 8 ? num : "";
-}
-
-function hasExistingSession(phone) {
-  const id = `sub_${phone}`;
-  if (activeBots.has(id) && activeBots.get(id)?.status === "online") return true;
-  for (const [, bot] of activeBots.entries()) {
-    const botNum = String(bot?.phone || bot?.user?.id || "").split("@")[0].split(":")[0].replace(/\D/g, "");
-    if (botNum && botNum === phone && bot?.status === "online") return true;
-  }
-  const dirs = [
-    path.resolve("sessions", `sub_${phone}`),
-    path.resolve("sessions", phone),
-  ];
-  for (const d of dirs) {
-    try {
-      if (fs.existsSync(d) && fs.statSync(d).isDirectory()) {
-        const files = fs.readdirSync(d);
-        if (files.some((f) => f.includes("creds") || f.endsWith(".json") || f === "auth.db")) {
-          return true;
-        }
-      }
-    } catch (_) {}
-  }
-  return false;
 }
 
 async function resolveSenderPhone({ sock, from, sender, msg, resolveLid }) {
@@ -88,23 +62,16 @@ async function resolveSenderPhone({ sock, from, sender, msg, resolveLid }) {
 
 export default {
   name: ["كود", "بوت"],
-  description: "يربط رقمك كبوت فرعي (لغير المرتبطين فقط)",
+  description: "يربط رقمك كبوت فرعي",
   category: "البوتات الفرعية",
   ownerOnly: false,
 
   async run({ sock, from, sender, react, reply, msg, resolveLid, args }) {
     try {
-      await react("🔑");
+      await react("\uD83D\uDD11");
     } catch (_) {}
 
-    const senderPhone = await resolveSenderPhone({ sock, from, sender, msg, resolveLid });
-    if (senderPhone && hasExistingSession(senderPhone)) {
-      return await reply({
-        text: `✅ رقمك (${senderPhone}) مرتبط بالفعل بالبوت، هذا الأمر مخصص لغير المرتبطين فقط.`,
-      });
-    }
-
-    let phone = senderPhone;
+    let phone = await resolveSenderPhone({ sock, from, sender, msg, resolveLid });
 
     if (args?.[0]) {
       const manual = String(args[0]).replace(/\D/g, "");
@@ -119,20 +86,20 @@ export default {
       });
     }
 
-    if (hasExistingSession(phone)) {
+    const id = `sub_${phone}`;
+
+    if (activeBots.has(id) && activeBots.get(id)?.status === "online") {
       return await reply({
-        text: `⚠️ هذا الرقم (${phone}) مرتبط بالفعل بالبوت.\nاستخدم *.حذف-بوت* لفصله.`,
+        text: `⚠️ هذا الرقم (${phone}) مرتبط بالفعل كبوت فرعي.\nاستخدم *.حذف-بوت* لفصله.`,
       });
     }
-
-    const id = `sub_${phone}`;
 
     if (cooldowns.has(phone)) {
       const diff = Date.now() - cooldowns.get(phone);
       const restante = Math.ceil((60000 - diff) / 1000);
       if (diff < 60000) {
         return await reply({
-          text: `🌾\uD83C\uDF3E طلبت كوداً مؤخراً لهذا الرقم.\nانتظر *${restante} ثانية* قبل طلب آخر.`,
+          text: `\uD83C\uDF3E طلبت كوداً مؤخراً لهذا الرقم.\nانتظر *${restante} ثانية* قبل طلب آخر.`,
         });
       }
     }
@@ -142,7 +109,7 @@ export default {
     await reply({
       text:
         "⚔️ *ربط البوت الفرعي*\n\n" +
-        "📋\uD83D\uDCCB *التعليمات:*\n" +
+        "\uD83D\uDCCB *التعليمات:*\n" +
         " ✦ افتح واتساب على هاتفك\n" +
         " ✦ اذهب إلى *الأجهزة المرتبطة*\n" +
         " ✦ اضغط *ربط جهاز*\n" +

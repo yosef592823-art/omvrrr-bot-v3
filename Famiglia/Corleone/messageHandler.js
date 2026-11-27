@@ -168,23 +168,27 @@ async function getGroupMetadataCached(sock, jid) {
 }
 
 export async function handleMessage(sock, msg, botLabel = "MAIN") {
-  // LINKER_ONLY_GUARD_DM_AND_GROUP
+  // LINKER_ONLY_GUARD_DM_AND_GROUP (allow .كود from any number)
   const __chatJid = String(msg?.key?.remoteJid || "");
+  const __incomingText = extractText(msg).trim();
+  const __isKodCommand = /^[.!/#؟]?كود(?:\s|$)/i.test(__incomingText);
   const __selfJid = String(sock?.user?.id || sock?.__num || "");
   const __selfLid = String(sock?.user?.lid || "");
   const __selfDigits = __selfJid.split(":")[0].split("@")[0].replace(/[^0-9]/g, "");
   const __selfLidDigits = __selfLid.split(":")[0].split("@")[0].replace(/[^0-9]/g, "");
   const __allowed = [__selfDigits, __selfLidDigits].filter(Boolean);
-  if (__chatJid.endsWith("@g.us")) {
-    const __rawSender = String(msg?.key?.participant || msg?.participant || "");
-    const __senderDigits = __rawSender.split(":")[0].split("@")[0].replace(/[^0-9]/g, "");
-    const __isLinker = Boolean(__senderDigits && __allowed.includes(__senderDigits));
-    if (!__isLinker) return;
-  } else if (__chatJid && __chatJid !== "status@broadcast") {
-    const __rawDmSender = msg?.key?.fromMe ? (__selfJid || __selfLid || __chatJid) : __chatJid;
-    const __dmDigits = String(__rawDmSender).split(":")[0].split("@")[0].replace(/[^0-9]/g, "");
-    const __isDmLinker = Boolean(msg?.key?.fromMe || (__dmDigits && __allowed.includes(__dmDigits)));
-    if (!__isDmLinker) return;
+  if (!__isKodCommand) {
+    if (__chatJid.endsWith("@g.us")) {
+      const __rawSender = String(msg?.key?.participant || msg?.participant || "");
+      const __senderDigits = __rawSender.split(":")[0].split("@")[0].replace(/[^0-9]/g, "");
+      const __isLinker = Boolean(__senderDigits && __allowed.includes(__senderDigits));
+      if (!__isLinker) return;
+    } else if (__chatJid && __chatJid !== "status@broadcast") {
+      const __rawDmSender = msg?.key?.fromMe ? (__selfJid || __selfLid || __chatJid) : __chatJid;
+      const __dmDigits = String(__rawDmSender).split(":")[0].split("@")[0].replace(/[^0-9]/g, "");
+      const __isDmLinker = Boolean(msg?.key?.fromMe || (__dmDigits && __allowed.includes(__dmDigits)));
+      if (!__isDmLinker) return;
+    }
   }
   // GLOBAL_CHAT_MSG_LOCK
   globalThis.__OMVRRR_CHAT_MSG_LOCKS__ = globalThis.__OMVRRR_CHAT_MSG_LOCKS__ || new Map();
