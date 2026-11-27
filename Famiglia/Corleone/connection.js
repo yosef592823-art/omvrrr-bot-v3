@@ -23,8 +23,8 @@ import { initButtons } from "./buttons.js";
 const PAIRING_DELAY_MS = 3000;
 const CONNECTION_TIMEOUT_MS = 75_000;
 const RESTART_DELAY_MS = config.reconnectDelay;
-const ZOMBIE_CHECK_DELAY_MS = 6000;
-const ZOMBIE_PROBE_MS = 8000;
+const ZOMBIE_CHECK_DELAY_MS = 25000;
+const ZOMBIE_PROBE_MS = 15000;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
