@@ -3,6 +3,12 @@ import { jidNormalizedUser } from "@whiskeysockets/baileys";
 
 const cooldowns = new Map();
 
+function normalizePhone(raw) {
+  let d = String(raw || "").replace(/\D/g, "");
+  if (/^01[0125]\d{8}$/.test(d)) d = "20" + d;
+  return d.length >= 8 ? d : "";
+}
+
 function extractPhoneFromJid(jid) {
   if (!jid) return "";
   const str = String(jid);
@@ -13,7 +19,10 @@ function extractPhoneFromJid(jid) {
   return num.length >= 8 ? num : "";
 }
 
-async function resolveSenderPhone({ sock, from, sender, msg, resolveLid }) {
+async function resolveSenderPhone({ sock, from, sender, senderNum, msg, resolveLid }) {
+  const directNum = normalizePhone(senderNum);
+  if (directNum) return directNum;
+
   const candidates = [
     sender,
     msg?.key?.participant,
@@ -26,7 +35,7 @@ async function resolveSenderPhone({ sock, from, sender, msg, resolveLid }) {
 
   for (const cand of candidates) {
     const direct = extractPhoneFromJid(cand);
-    if (direct) return direct;
+    if (direct) return normalizePhone(direct);
   }
 
   for (const cand of candidates) {
@@ -40,7 +49,7 @@ async function resolveSenderPhone({ sock, from, sender, msg, resolveLid }) {
           new Promise((r) => setTimeout(() => r(norm), 3000)),
         ]);
         const fromResolved = extractPhoneFromJid(resolved);
-        if (fromResolved) return fromResolved;
+        if (fromResolved) return normalizePhone(fromResolved);
       } catch (_) {}
     }
 
@@ -52,7 +61,7 @@ async function resolveSenderPhone({ sock, from, sender, msg, resolveLid }) {
           new Promise((r) => setTimeout(() => r(null), 2500)),
         ]);
         const fromPn = extractPhoneFromJid(pn);
-        if (fromPn) return fromPn;
+        if (fromPn) return normalizePhone(fromPn);
       } catch (_) {}
     }
   }
@@ -66,23 +75,23 @@ export default {
   category: "البوتات الفرعية",
   ownerOnly: false,
 
-  async run({ sock, from, sender, react, reply, msg, resolveLid, args }) {
+  async run({ sock, from, sender, senderNum, react, reply, msg, resolveLid, args }) {
     try {
       await react("\uD83D\uDD11");
     } catch (_) {}
 
-    let phone = await resolveSenderPhone({ sock, from, sender, msg, resolveLid });
+    let phone = await resolveSenderPhone({ sock, from, sender, senderNum, msg, resolveLid });
 
     if (args?.[0]) {
-      const manual = String(args[0]).replace(/\D/g, "");
-      if (manual.length >= 8) phone = manual;
+      const manual = normalizePhone(args[0]);
+      if (manual) phone = manual;
     }
 
     if (!phone || phone.length < 8) {
       return await reply({
         text:
           "⚠️ لم أستطع اكتشاف رقمك تلقائياً.\n\n" +
-          "اكتب رقمك مع رمز الدولة هكذا: *.كود 201279043894*",
+          "اكتب رقمك مع رمز الدولة هكذا: *.كود 201279140557*",
       });
     }
 
