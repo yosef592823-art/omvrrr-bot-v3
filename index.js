@@ -85,9 +85,17 @@ if (!isSpawnedChild) {
 }
 
 async function main() {
-  await loadPlugins();
+  try {
+    await loadPlugins();
+  } catch (e) {
+    console.error("[LOAD PLUGINS ERROR]", e);
+  }
   if (!isSpawnedChild || sessionId === "main") {
-    watchPlugins();
+    try {
+      watchPlugins();
+    } catch (e) {
+      console.error("[WATCH PLUGINS ERROR]", e);
+    }
   }
   await createConnection({
     botLabel: sessionId === "main" ? "MAIN" : `+${sessionId}`,
