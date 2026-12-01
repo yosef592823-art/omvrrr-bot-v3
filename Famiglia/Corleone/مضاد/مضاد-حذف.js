@@ -1,7 +1,7 @@
 import { downloadMediaMessage } from "@whiskeysockets/baileys";
+import pino from "pino";
 import { log } from "../logger.js";
 
-// الوسائط تُعاد بنفس نوعها؛ الملصق لا يقبل تعليقاً فيُسبق بإشعار نصي.
 const MEDIA = {
   imageMessage: { field: "image", mime: "image/jpeg", notice: "🖼️ صورة محذوفة" },
   videoMessage: { field: "video", mime: "video/mp4", notice: "🎥 فيديو محذوف" },
@@ -10,7 +10,6 @@ const MEDIA = {
   documentMessage: { field: "document", mime: "application/octet-stream", notice: "📄 ملف محذوف" },
 };
 
-// رسائل النظام (تغيير الاسم، الإضافة، الطرد...) لا تُعاد.
 const SYSTEM_TYPES = new Set([
   "protocolMessage",
   "senderKeyDistributionMessage",
@@ -21,6 +20,24 @@ const SYSTEM_TYPES = new Set([
   "pollCreationMessage",
   "pollCreationMessageV3",
 ]);
+
+function unwrapMessage(m = {}) {
+  let curr = m;
+  for (let i = 0; i < 4 && curr && typeof curr === "object"; i++) {
+    if (curr.ephemeralMessage?.message) {
+      curr = curr.ephemeralMessage.message;
+    } else if (curr.viewOnceMessage?.message) {
+      curr = curr.viewOnceMessage.message;
+    } else if (curr.viewOnceMessageV2?.message) {
+      curr = curr.viewOnceMessageV2.message;
+    } else if (curr.viewOnceMessageV2Extension?.message) {
+      curr = curr.viewOnceMessageV2Extension.message;
+    } else {
+      break;
+    }
+  }
+  return curr;
+}
 
 function textOf(m = {}) {
   return (
@@ -44,19 +61,33 @@ export default {
   async onDelete({ sock, deleted, botLabel }) {
     const key = deleted?.key || {};
     const from = key.remoteJid || "";
-    if (!from.endsWith("@g.us")) return false;
+    if (!from || !from.endsWith("@g.us")) return false;
 
-    const content = deleted?.message;
-    if (!content) return false;
-    if (Object.keys(content).every((t) => SYSTEM_TYPES.has(t))) return false;
-
+    const rawContent = deleted?.message;
+    const content = unwrapMessage(rawContent || {});
     const sender = key.participant || deleted.participant || from;
+    const mentions = sender.endsWith("@g.us") ? [] : [sender];
     const header = `🗑️ *رسالة محذوفة*\n👤 من: @${numOf(sender)}`;
+
+    if (!content || Object.keys(content).length === 0) {
+      try {
+        await sock.sendMessage(from, {
+          text: `${header}\n> تعذّر استرجاع محتوى الرسالة المحذوفة.`,
+          mentions,
+        });
+        return true;
+      } catch (e) {
+        log.error(`مضاد الحذف: ${e.message}`);
+        return false;
+      }
+    }
+
+    if (Object.keys(content).every((t) => SYSTEM_TYPES.has(t))) return false;
 
     try {
       const text = textOf(content);
       if (text) {
-        await sock.sendMessage(from, { text: `${header}\n\n${text}`, mentions: [sender] });
+        await sock.sendMessage(from, { text: `${header}\n\n${text}`, mentions });
         log.info(`[${botLabel}] مضاد الحذف: أعاد نصاً لـ${numOf(sender)} في ${from}`);
         return true;
       }
@@ -64,27 +95,34 @@ export default {
       const type = Object.keys(MEDIA).find((t) => content[t]);
       if (type) {
         const meta = MEDIA[type];
-
-        // فشل التنزيل (وسائط منتهية أو غير قابلة للجلب) لا يُسقط الإشعار.
         let buffer = null;
+
         try {
-          buffer = await downloadMediaMessage(deleted, "buffer", {}, {
-            logger: console,
-            reuploadRequest: sock.updateMediaMessage,
-          });
+          const mediaMsg = { ...deleted, message: content };
+          buffer = await downloadMediaMessage(
+            mediaMsg,
+            "buffer",
+            {},
+            {
+              logger: pino({ level: "silent" }),
+              reuploadRequest: sock.updateMediaMessage,
+            }
+          );
         } catch (e) {
           log.warn(`مضاد الحذف: تعذّر تنزيل الوسائط (${e.message})`);
         }
 
-        await sock.sendMessage(from, { text: `${header}\n${meta.notice}`, mentions: [sender] });
+        await sock.sendMessage(from, { text: `${header}\n${meta.notice}`, mentions });
 
         if (buffer?.length) {
           const payload = {
             [meta.field]: buffer,
             mimetype: content[type]?.mimetype || meta.mime,
-            mentions: [sender],
+            mentions,
           };
-          if (type === "documentMessage") payload.fileName = content[type]?.fileName || "file";
+          if (type === "documentMessage") {
+            payload.fileName = content[type]?.fileName || "file";
+          }
           await sock.sendMessage(from, payload);
         }
 
@@ -92,7 +130,7 @@ export default {
         return true;
       }
 
-      await sock.sendMessage(from, { text: `${header}\n> حُذفت رسالة من نوع آخر.`, mentions: [sender] });
+      await sock.sendMessage(from, { text: `${header}\n> حُذفت رسالة من نوع آخر.`, mentions });
       return true;
     } catch (e) {
       log.error(`مضاد الحذف: ${e.message}`);
