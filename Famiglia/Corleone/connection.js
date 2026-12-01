@@ -299,6 +299,17 @@ export async function clearSocketFiles(sessionDir) {
   }
 }
 
+function removeSessionDirSafely(sessionDir, botLabel) {
+  try {
+    if (fs.existsSync(sessionDir)) {
+      fs.rmSync(sessionDir, { recursive: true, force: true });
+      log.warn(`🗑️ [${botLabel}] تم حذف مجلد الجلسة [${path.basename(sessionDir)}] تلقائياً.`);
+    }
+  } catch (err) {
+    log.error(`[${botLabel}] تعذّر حذف مجلد الجلسة تلقائياً: ${err.message}`);
+  }
+}
+
 export async function createConnection({
   sessionDir = config.sessionDir,
   botLabel = "MAIN",
@@ -510,10 +521,9 @@ export async function createConnection({
       log.warn(`[${botLabel}] ❌ انقطع الاتصال ← الرمز: ${code} | ${reason}`);
 
       if (code === DisconnectReason.loggedOut) {
-        log.error(
-          `[${botLabel}] تم تسجيل الخروج. احذف "auth.db" من مجلد "${path.basename(sessionDir)}" وأعد التشغيل.`
-        );
+        log.error(`[${botLabel}] تم تسجيل الخروج — جاري التنظيف التلقائي للجلسة...`);
         closeDb();
+        removeSessionDirSafely(sessionDir, botLabel);
         return;
       }
 
