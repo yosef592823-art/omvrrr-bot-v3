@@ -22,13 +22,23 @@ import { initButtons } from "./buttons.js";
 
 const PAIRING_DELAY_MS = 3000;
 const CONNECTION_TIMEOUT_MS = 75_000;
-const RESTART_DELAY_MS = config.reconnectDelay;
+const MIN_RECONNECT_DELAY_MS = 5000;
+const MAX_RECONNECT_DELAY_MS = 30000;
+const RESTART_DELAY_MS = Math.max(Number(config.reconnectDelay) || 5000, MIN_RECONNECT_DELAY_MS);
 const ZOMBIE_CHECK_DELAY_MS = 25000;
 const ZOMBIE_PROBE_MS = 15000;
+const MAX_STORE_SIZE = 150;
+const MAX_PENDING_MESSAGES = 50;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const reconnectLocks = new Set();
+
+function getBackoffDelay(attempt) {
+  const base = Math.max(Number(config.reconnectDelay) || MIN_RECONNECT_DELAY_MS, MIN_RECONNECT_DELAY_MS);
+  const exp = base * Math.pow(1.5, Math.max(attempt - 1, 0));
+  return Math.min(Math.round(exp), MAX_RECONNECT_DELAY_MS);
+}
 
 export function isConnClosed(err) {
   const statusCode = err?.output?.statusCode ?? err?.data?.statusCode;
@@ -306,9 +316,9 @@ export async function createConnection({
       log.warn(`[${botLabel}] تنظيف مفاتيح الجلسة قبل إعادة الاتصال...`);
       await clearSocketFiles(sessionDir);
     }
-    const delay = delayBeforeMs ?? Math.min(config.reconnectDelay * Math.max(_attempt, 1), 30000);
+    const delay = delayBeforeMs ?? getBackoffDelay(_attempt);
     if (delay > 0) {
-      log.info(`[${botLabel}] إعادة الاتصال بعد ${delay / 1000} ث...`);
+      log.info(`[${botLabel}] إعادة الاتصال بعد ${Math.round(delay / 1000)} ث...`);
       await sleep(delay);
     }
   }
@@ -343,7 +353,6 @@ export async function createConnection({
   const pendingMessages = [];
 
   const msgStore = new Map();
-  const MAX_STORE_SIZE = 500;
 
   function cacheMessage(msg) {
     if (!msg?.key?.id) return;
@@ -416,7 +425,7 @@ export async function createConnection({
       browser: ["Ubuntu", "Chrome", "20.0.04"],
       syncFullHistory: false,
       markOnlineOnConnect: false,
-      generateHighQualityLinkPreview: true,
+      generateHighQualityLinkPreview: false,
       connectTimeoutMs: 60000,
       keepAliveIntervalMs: 30000,
       retryRequestDelayMs: 3000,
@@ -426,7 +435,7 @@ export async function createConnection({
   } catch (e) {
     closeDb();
     log.error(`[${botLabel}] فشل إنشاء الاتصال: ${e.message}`);
-    return reconnect({ delayBeforeMs: Math.min(config.reconnectDelay * Math.max(_attempt + 1, 1), 30000) });
+    return reconnect({ delayBeforeMs: getBackoffDelay(_attempt + 1) });
   }
 
   sock.sessionDir = sessionDir;
@@ -526,9 +535,9 @@ export async function createConnection({
         return reconnect({ resetAttempt: true, delayBeforeMs: RESTART_DELAY_MS });
       }
 
-      const nextDelay = Math.min(config.reconnectDelay * Math.max(_attempt + 1, 1), 30000);
-        log.info(`[${botLabel}] إعادة الاتصال (المحاولة ${_attempt + 1}) بعد ${nextDelay / 1000} ث...`);
-        reconnect({ delayBeforeMs: nextDelay });
+      const nextDelay = getBackoffDelay(_attempt + 1);
+      log.info(`[${botLabel}] إعادة الاتصال (المحاولة ${_attempt + 1}) بعد ${Math.round(nextDelay / 1000)} ث...`);
+      reconnect({ delayBeforeMs: nextDelay });
     }
   });
 
@@ -558,7 +567,9 @@ export async function createConnection({
       cacheMessage(msg);
 
       if (!connected || sock.isOpen === false) {
-        pendingMessages.push({ msg, label: botLabel });
+        if (pendingMessages.length < MAX_PENDING_MESSAGES) {
+          pendingMessages.push({ msg, label: botLabel });
+        }
         continue;
       }
 
