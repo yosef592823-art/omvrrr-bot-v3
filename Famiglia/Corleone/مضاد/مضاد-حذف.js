@@ -3,11 +3,11 @@ import pino from "pino";
 import { log } from "../logger.js";
 
 const MEDIA = {
-  imageMessage: { field: "image", mime: "image/jpeg", notice: "🖼️ صورة محذوفة" },
-  videoMessage: { field: "video", mime: "video/mp4", notice: "🎥 فيديو محذوف" },
-  audioMessage: { field: "audio", mime: "audio/mp4", notice: "🎵 تسجيل صوتي محذوف" },
-  stickerMessage: { field: "sticker", mime: "image/webp", notice: "🎴 ملصق محذوف" },
-  documentMessage: { field: "document", mime: "application/octet-stream", notice: "📄 ملف محذوف" },
+  imageMessage: { field: "image", mime: "image/jpeg", label: "🖼️ صورة" },
+  videoMessage: { field: "video", mime: "video/mp4", label: "🎥 فيديو" },
+  audioMessage: { field: "audio", mime: "audio/mp4", label: "🎵 تسجيل صوتي" },
+  stickerMessage: { field: "sticker", mime: "image/webp", label: "🎴 ملصق" },
+  documentMessage: { field: "document", mime: "application/octet-stream", label: "📄 ملف" },
 };
 
 const SYSTEM_TYPES = new Set([
@@ -21,8 +21,8 @@ const SYSTEM_TYPES = new Set([
   "pollCreationMessageV3",
 ]);
 
-function unwrapMessage(m = {}) {
-  let curr = m;
+function unwrapMessage(msg = {}) {
+  let curr = msg;
   for (let i = 0; i < 4 && curr && typeof curr === "object"; i++) {
     if (curr.ephemeralMessage?.message) {
       curr = curr.ephemeralMessage.message;
@@ -54,6 +54,22 @@ function numOf(jid = "") {
   return String(jid).split("@")[0].split(":")[0];
 }
 
+function formatCard(senderJid, deletedByJid, bodyContent = "") {
+  const senderTag = `@${numOf(senderJid)}`;
+  const deleterTag = `@${numOf(deletedByJid || senderJid)}`;
+  const lines = [
+    `🤦🏻‍♂️ *Sender : ${senderTag}*`,
+    `💨 *Delete By : ${deleterTag}*`,
+    `──────────`,
+  ];
+  if (bodyContent) {
+    lines.push(bodyContent);
+    lines.push(`──────────`);
+  }
+  lines.push(`*Powered by omvrrr*`);
+  return lines.join("\n");
+}
+
 export default {
   name: "مضاد-حذف",
   flag: "antidelete",
@@ -61,18 +77,21 @@ export default {
   async onDelete({ sock, deleted, botLabel }) {
     const key = deleted?.key || {};
     const from = key.remoteJid || "";
-    if (!from || !from.endsWith("@g.us")) return false;
+    if (!from.endsWith("@g.us")) return false;
 
-    const rawContent = deleted?.message;
-    const content = unwrapMessage(rawContent || {});
     const sender = key.participant || deleted.participant || from;
-    const mentions = sender.endsWith("@g.us") ? [] : [sender];
-    const header = `🗑️ *رسالة محذوفة*\n👤 من: @${numOf(sender)}`;
+    const deletedBy = deleted?.deletedBy || deleted?.participantAlt || sender;
 
-    if (!content || Object.keys(content).length === 0) {
+    const mentionSet = new Set();
+    if (sender && !sender.endsWith("@g.us")) mentionSet.add(sender);
+    if (deletedBy && !deletedBy.endsWith("@g.us")) mentionSet.add(deletedBy);
+    const mentions = [...mentionSet];
+
+    const content = unwrapMessage(deleted?.message || {});
+    if (!content || typeof content !== "object" || Object.keys(content).length === 0) {
       try {
         await sock.sendMessage(from, {
-          text: `${header}\n> تعذّر استرجاع محتوى الرسالة المحذوفة.`,
+          text: formatCard(sender, deletedBy, "_تعذّر استرجاع محتوى الرسالة المحذوفة_"),
           mentions,
         });
         return true;
@@ -86,21 +105,16 @@ export default {
 
     try {
       const text = textOf(content);
-      if (text) {
-        await sock.sendMessage(from, { text: `${header}\n\n${text}`, mentions });
-        log.info(`[${botLabel}] مضاد الحذف: أعاد نصاً لـ${numOf(sender)} في ${from}`);
-        return true;
-      }
+      const mediaType = Object.keys(MEDIA).find((t) => content[t]);
 
-      const type = Object.keys(MEDIA).find((t) => content[t]);
-      if (type) {
-        const meta = MEDIA[type];
+      if (mediaType) {
+        const meta = MEDIA[mediaType];
         let buffer = null;
 
         try {
-          const mediaMsg = { ...deleted, message: content };
+          const mediaObj = { ...deleted, message: content };
           buffer = await downloadMediaMessage(
-            mediaMsg,
+            mediaObj,
             "buffer",
             {},
             {
@@ -112,25 +126,49 @@ export default {
           log.warn(`مضاد الحذف: تعذّر تنزيل الوسائط (${e.message})`);
         }
 
-        await sock.sendMessage(from, { text: `${header}\n${meta.notice}`, mentions });
+        const extraNote = [meta.label, text].filter(Boolean).join("\n");
 
-        if (buffer?.length) {
+        if (buffer?.length && mediaType !== "stickerMessage") {
           const payload = {
             [meta.field]: buffer,
-            mimetype: content[type]?.mimetype || meta.mime,
+            mimetype: content[mediaType]?.mimetype || meta.mime,
+            caption: formatCard(sender, deletedBy, extraNote),
             mentions,
           };
-          if (type === "documentMessage") {
-            payload.fileName = content[type]?.fileName || "file";
+          if (mediaType === "documentMessage") {
+            payload.fileName = content[mediaType]?.fileName || "file";
           }
           await sock.sendMessage(from, payload);
+        } else {
+          await sock.sendMessage(from, {
+            text: formatCard(sender, deletedBy, extraNote || "_وسائط محذوفة_"),
+            mentions,
+          });
+          if (buffer?.length && mediaType === "stickerMessage") {
+            await sock.sendMessage(from, {
+              sticker: buffer,
+              mimetype: content[mediaType]?.mimetype || meta.mime,
+            });
+          }
         }
 
-        log.info(`[${botLabel}] مضاد الحذف: أعاد ${meta.notice} في ${from}`);
+        log.info(`[${botLabel}] مضاد الحذف: أعاد ${meta.label} في ${from}`);
         return true;
       }
 
-      await sock.sendMessage(from, { text: `${header}\n> حُذفت رسالة من نوع آخر.`, mentions });
+      if (text) {
+        await sock.sendMessage(from, {
+          text: formatCard(sender, deletedBy, text),
+          mentions,
+        });
+        log.info(`[${botLabel}] مضاد الحذف: أعاد نصاً لـ${numOf(sender)} في ${from}`);
+        return true;
+      }
+
+      await sock.sendMessage(from, {
+        text: formatCard(sender, deletedBy, "_رسالة محذوفة_"),
+        mentions,
+      });
       return true;
     } catch (e) {
       log.error(`مضاد الحذف: ${e.message}`);
