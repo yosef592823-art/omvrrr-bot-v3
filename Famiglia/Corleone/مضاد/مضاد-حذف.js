@@ -1,178 +1,232 @@
-import { downloadMediaMessage } from "@whiskeysockets/baileys";
-import pino from "pino";
-import { log } from "../logger.js";
-
+globalThis.messageCache = globalThis.messageCache || new Map();
+const CACHE = globalThis.messageCache;
+const SEEN = globalThis.__antideleteSeen || (globalThis.__antideleteSeen = new Map());
+const SOCKS = globalThis.__antideleteSocks || (globalThis.__antideleteSocks = new Map());
+const HOOKED = globalThis.__antideleteHooked || (globalThis.__antideleteHooked = new WeakSet());
 const MEDIA = {
-  imageMessage: { field: "image", mime: "image/jpeg", label: "🖼️ صورة" },
-  videoMessage: { field: "video", mime: "video/mp4", label: "🎥 فيديو" },
-  audioMessage: { field: "audio", mime: "audio/mp4", label: "🎵 تسجيل صوتي" },
-  stickerMessage: { field: "sticker", mime: "image/webp", label: "🎴 ملصق" },
-  documentMessage: { field: "document", mime: "application/octet-stream", label: "📄 ملف" },
+  imageMessage: { field: "image", kind: "image", mime: "image/jpeg", label: "صورة" },
+  videoMessage: { field: "video", kind: "video", mime: "video/mp4", label: "فيديو" },
+  audioMessage: { field: "audio", kind: "audio", mime: "audio/ogg; codecs=opus", label: "صوت" },
+  documentMessage: { field: "document", kind: "document", mime: "application/octet-stream", label: "ملف" },
+  stickerMessage: { field: "sticker", kind: "sticker", mime: "image/webp", label: "ملصق" }
 };
-
-const SYSTEM_TYPES = new Set([
-  "protocolMessage",
-  "senderKeyDistributionMessage",
-  "messageContextInfo",
-  "deviceSentMessage",
-  "reactionMessage",
-  "pollUpdateMessage",
-  "pollCreationMessage",
-  "pollCreationMessageV3",
-]);
-
-function unwrapMessage(msg = {}) {
-  let curr = msg;
-  for (let i = 0; i < 4 && curr && typeof curr === "object"; i++) {
-    if (curr.ephemeralMessage?.message) {
-      curr = curr.ephemeralMessage.message;
-    } else if (curr.viewOnceMessage?.message) {
-      curr = curr.viewOnceMessage.message;
-    } else if (curr.viewOnceMessageV2?.message) {
-      curr = curr.viewOnceMessageV2.message;
-    } else if (curr.viewOnceMessageV2Extension?.message) {
-      curr = curr.viewOnceMessageV2Extension.message;
-    } else {
-      break;
+function num(j) { return j ? String(j).split("@")[0].split(":")[0].replace(/[^0-9]/g, "") : ""; }
+function regSock(sock, label) {
+  if (!sock) return;
+  for (const k of [label, num(sock?.user?.id), num(sock?.user?.lid), "default"].filter(Boolean)) SOCKS.set(k, sock);
+  globalThis.__lastSock = sock;
+}
+function pickSock(sock, label, chat) {
+  if (sock && typeof sock.sendMessage === "function") { regSock(sock, label); return sock; }
+  if (label && SOCKS.get(label)?.sendMessage) return SOCKS.get(label);
+  if (chat && SOCKS.get(num(chat))?.sendMessage) return SOCKS.get(num(chat));
+  for (const [, v] of [...SOCKS.entries()].reverse()) if (v?.sendMessage) return v;
+  return globalThis.__lastSock || null;
+}
+function unwrap(m, d = 0) {
+  if (!m || typeof m !== "object" || d > 8) return m;
+  const n = m.ephemeralMessage?.message || m.viewOnceMessage?.message || m.viewOnceMessageV2?.message || m.viewOnceMessageV2Extension?.message || m.documentWithCaptionMessage?.message || m.editedMessage?.message || m.protocolMessage?.editedMessage || null;
+  return n ? unwrap(n, d + 1) : m;
+}
+function getText(o, d = 0) {
+  if (!o || typeof o !== "object" || d > 7) return "";
+  if (typeof o.text === "string" && o.text) return o.text;
+  if (typeof o.conversation === "string" && o.conversation) return o.conversation;
+  for (const k of ["extendedTextMessage", "imageMessage", "videoMessage", "documentMessage"]) {
+    if (o[k]?.text) return o[k].text;
+    if (o[k]?.caption) return o[k].caption;
+  }
+  for (const k of ["message", "msg", "rawMsg", "ephemeralMessage", "viewOnceMessage", "viewOnceMessageV2", "viewOnceMessageV2Extension", "editedMessage", "documentWithCaptionMessage"]) {
+    if (o[k]) { const r = getText(o[k], d + 1); if (r) return r; }
+  }
+  return "";
+}
+function getMedia(o, d = 0) {
+  if (!o || typeof o !== "object" || d > 8) return null;
+  for (const k of Object.keys(MEDIA)) {
+    const v = o[k];
+    if (v && typeof v === "object" && (v.url || v.mediaKey || v.directPath || v.fileSha256 || v.mimetype || Buffer.isBuffer(v))) return { type: k, data: v };
+  }
+  for (const k of Object.keys(o)) {
+    if (k === "protocolMessage") continue;
+    const r = getMedia(o[k], d + 1);
+    if (r) return r;
+  }
+  return null;
+}
+function findCached(id) {
+  if (!id) return null;
+  if (CACHE.has(id)) return CACHE.get(id);
+  for (const k of Object.getOwnPropertyNames(globalThis)) {
+    const v = globalThis[k];
+    if (v instanceof Map) {
+      if (v.has(id)) return v.get(id);
+      for (const [mk, mv] of v.entries()) if (String(mk).endsWith(":" + id) || String(mk) === String(id)) return mv;
     }
   }
-  return curr;
+  return null;
 }
-
-function textOf(m = {}) {
-  return (
-    m.conversation ||
-    m.extendedTextMessage?.text ||
-    m.imageMessage?.caption ||
-    m.videoMessage?.caption ||
-    m.documentMessage?.caption ||
-    ""
-  );
+async function toBuf(st) {
+  if (!st) return null;
+  if (Buffer.isBuffer(st)) return st;
+  const a = [];
+  for await (const c of st) a.push(Buffer.isBuffer(c) ? c : Buffer.from(c));
+  return a.length ? Buffer.concat(a) : null;
 }
-
-function numOf(jid = "") {
-  return String(jid).split("@")[0].split(":")[0];
-}
-
-function formatCard(senderJid, deletedByJid, bodyContent = "") {
-  const senderTag = `@${numOf(senderJid)}`;
-  const deleterTag = `@${numOf(deletedByJid || senderJid)}`;
-  const lines = [
-    `🤦🏻‍♂️ *Sender : ${senderTag}*`,
-    `💨 *Delete By : ${deleterTag}*`,
-    `──────────`,
-  ];
-  if (bodyContent) {
-    lines.push(bodyContent);
-    lines.push(`──────────`);
-  }
-  lines.push(`*Powered by omvrrr*`);
-  return lines.join("\n");
-}
-
-export default {
-  name: "مضاد-حذف",
-  flag: "antidelete",
-
-  async onDelete({ sock, deleted, botLabel }) {
-    const key = deleted?.key || {};
-    const from = key.remoteJid || "";
-    if (!from.endsWith("@g.us")) return false;
-
-    const sender = key.participant || deleted.participant || from;
-    const deletedBy = deleted?.deletedBy || deleted?.participantAlt || sender;
-
-    const mentionSet = new Set();
-    if (sender && !sender.endsWith("@g.us")) mentionSet.add(sender);
-    if (deletedBy && !deletedBy.endsWith("@g.us")) mentionSet.add(deletedBy);
-    const mentions = [...mentionSet];
-
-    const content = unwrapMessage(deleted?.message || {});
-    if (!content || typeof content !== "object" || Object.keys(content).length === 0) {
-      try {
-        await sock.sendMessage(from, {
-          text: formatCard(sender, deletedBy, "_تعذّر استرجاع محتوى الرسالة المحذوفة_"),
-          mentions,
-        });
-        return true;
-      } catch (e) {
-        log.error(`مضاد الحذف: ${e.message}`);
-        return false;
-      }
-    }
-
-    if (Object.keys(content).every((t) => SYSTEM_TYPES.has(t))) return false;
-
+async function dlMedia(sock, id, type, data, srcs = []) {
+  if (!type || !MEDIA[type]) return null;
+  const meta = MEDIA[type];
+  const work = async () => {
     try {
-      const text = textOf(content);
-      const mediaType = Object.keys(MEDIA).find((t) => content[t]);
-
-      if (mediaType) {
-        const meta = MEDIA[mediaType];
-        let buffer = null;
-
-        try {
-          const mediaObj = { ...deleted, message: content };
-          buffer = await downloadMediaMessage(
-            mediaObj,
-            "buffer",
-            {},
-            {
-              logger: pino({ level: "silent" }),
-              reuploadRequest: sock.updateMediaMessage,
-            }
-          );
-        } catch (e) {
-          log.warn(`مضاد الحذف: تعذّر تنزيل الوسائط (${e.message})`);
-        }
-
-        const extraNote = [meta.label, text].filter(Boolean).join("\n");
-
-        if (buffer?.length && mediaType !== "stickerMessage") {
-          const payload = {
-            [meta.field]: buffer,
-            mimetype: content[mediaType]?.mimetype || meta.mime,
-            caption: formatCard(sender, deletedBy, extraNote),
-            mentions,
-          };
-          if (mediaType === "documentMessage") {
-            payload.fileName = content[mediaType]?.fileName || "file";
-          }
-          await sock.sendMessage(from, payload);
-        } else {
-          await sock.sendMessage(from, {
-            text: formatCard(sender, deletedBy, extraNote || "_وسائط محذوفة_"),
-            mentions,
-          });
-          if (buffer?.length && mediaType === "stickerMessage") {
-            await sock.sendMessage(from, {
-              sticker: buffer,
-              mimetype: content[mediaType]?.mimetype || meta.mime,
-            });
+      const b = await import("@whiskeysockets/baileys");
+      if (data && typeof b.downloadContentFromMessage === "function") {
+        const buf = await toBuf(await b.downloadContentFromMessage(data, meta.kind));
+        if (buf?.length) return buf;
+      }
+      if (typeof b.downloadMediaMessage === "function") {
+        for (const s of srcs) {
+          if (!s || typeof s !== "object") continue;
+          const m = getMedia(s) || (data ? { type, data } : null);
+          if (!m) continue;
+          const key = s?.key || { remoteJid: s?.remoteJid, id, participant: s?.participant };
+          for (const c of [{ key, message: { [m.type]: m.data } }, s?.message ? { key, message: s.message } : null, s].filter(Boolean)) {
+            try {
+              const buf = await b.downloadMediaMessage(c, "buffer", {}, { logger: console, reuploadRequest: sock?.updateMediaMessage });
+              if (buf?.length) return buf;
+            } catch (_) {}
           }
         }
-
-        log.info(`[${botLabel}] مضاد الحذف: أعاد ${meta.label} في ${from}`);
-        return true;
       }
-
-      if (text) {
-        await sock.sendMessage(from, {
-          text: formatCard(sender, deletedBy, text),
-          mentions,
-        });
-        log.info(`[${botLabel}] مضاد الحذف: أعاد نصاً لـ${numOf(sender)} في ${from}`);
-        return true;
-      }
-
-      await sock.sendMessage(from, {
-        text: formatCard(sender, deletedBy, "_رسالة محذوفة_"),
-        mentions,
-      });
-      return true;
-    } catch (e) {
-      log.error(`مضاد الحذف: ${e.message}`);
-      return false;
+    } catch (_) {}
+    return null;
+  };
+  return await Promise.race([work(), new Promise((r) => setTimeout(() => r(null), 5000))]);
+}
+export async function cacheMediaMessage(msg, sock) {
+  try {
+    if (sock) regSock(sock);
+    const id = msg?.key?.id;
+    const raw = msg?.message;
+    if (!id || !raw || raw.protocolMessage) return;
+    const u = unwrap(raw) || raw;
+    const text = getText(u) || getText(raw);
+    const m = getMedia(u) || getMedia(raw);
+    if (!m && !text) return;
+    const rec = {
+      id,
+      remoteJid: msg?.key?.remoteJid || "",
+      fromMe: Boolean(msg?.key?.fromMe),
+      participant: msg?.key?.participant || msg?.participant || "",
+      rawMsg: msg,
+      mediaType: m?.type || null,
+      mediaData: m?.data || null,
+      text,
+      buffer: null,
+      mimetype: m?.data?.mimetype || (m ? MEDIA[m.type].mime : null),
+      caption: m?.data?.caption || "",
+      fileName: m?.data?.fileName || "file"
+    };
+    CACHE.set(id, rec);
+    if (m?.data) {
+      const buf = await dlMedia(sock || globalThis.__lastSock || null, id, m.type, m.data, [msg, { key: msg?.key, message: u }]);
+      if (buf?.length) { rec.buffer = buf; CACHE.set(id, rec); }
     }
-  },
-};
+    if (CACHE.size > 4000) CACHE.delete(CACHE.keys().next().value);
+  } catch (_) {}
+}
+function isRevoke(msg) {
+  const pm = msg?.message?.protocolMessage || msg?.protocolMessage;
+  if (!pm) return false;
+  return pm.type === 0 || pm.type === "REVOKE" || pm.type === "MESSAGE_DELETE" || Boolean(pm.key?.id);
+}
+function card(s, dl, chatLabel, body) {
+  return ["🤦‍♂️ Sender : @" + s, "💨 Delete By : @" + dl, chatLabel ? "💬 Chat : " + chatLabel : "", "───────────────", body, "───────────────", "Powered by omvrrr"].filter(Boolean).join("\n");
+}
+async function sendPrivateOnly(sock, from, payload) {
+  if (!sock || typeof sock.sendMessage !== "function") return false;
+  const ownNum = num(sock?.user?.id || globalThis.__lastSock?.user?.id);
+  const targets = [...new Set([ownNum ? ownNum + "@s.whatsapp.net" : "", sock?.user?.id, sock?.user?.lid, globalThis.__lastSock?.user?.id].filter(Boolean))];
+  for (const j of targets) {
+    try { await sock.sendMessage(j, payload); return true; } catch (_) {}
+  }
+  return false;
+}
+export async function onDelete({ sock, deleted, cached, msgStore, botLabel }) {
+  try {
+    const pm = deleted?.message?.protocolMessage || deleted?.protocolMessage || {};
+    const key = pm.key?.id ? pm.key : (deleted?.key || {});
+    const from = key.remoteJid || deleted?.key?.remoteJid || deleted?.remoteJid || "";
+    const targetId = key.id || deleted?.key?.id || "";
+    if (!from || !targetId) return false;
+    const active = pickSock(sock, botLabel, from);
+    const dk = (botLabel || num(active?.user?.id) || "all") + ":" + from + ":" + targetId;
+    const now = Date.now();
+    if (SEEN.has(dk) && now - SEEN.get(dk) < 4000) return true;
+    SEEN.set(dk, now);
+    const storeItem = (msgStore && typeof msgStore.entries === "function")
+      ? Array.from(msgStore.entries()).reverse().find(([k]) => String(k).endsWith(":" + targetId) || String(k) === String(targetId))?.[1]
+      : null;
+    const item = findCached(targetId);
+    const txt = getText(item) || getText(cached) || getText(storeItem) || getText(deleted) || item?.caption || "";
+    const m = (item?.mediaType && MEDIA[item.mediaType] ? { type: item.mediaType, data: item.mediaData || getMedia(item)?.data } : null)
+      || getMedia(item?.rawMsg) || getMedia(item) || getMedia(cached?.message || cached) || getMedia(storeItem?.message || storeItem) || getMedia(deleted);
+    let buf = Buffer.isBuffer(item?.buffer) ? item.buffer : null;
+    if (!buf && m?.type) buf = await dlMedia(active, targetId, m.type, m.data, [item?.rawMsg, item, cached?.message, cached, storeItem?.message, storeItem, deleted]);
+    const ownNum = num(active?.user?.id || globalThis.__lastSock?.user?.id);
+    const rawSender = item?.participant || cached?.participant || key.participant || (item?.fromMe || deleted?.key?.fromMe ? ownNum : from);
+    const rawDeleter = deleted?.key?.participant || deleted?.participant || key.participant || (deleted?.key?.fromMe ? ownNum : from);
+    const sNum = num(rawSender) || ownNum || "مجهول";
+    const dNum = num(rawDeleter) || sNum;
+    const chatLabel = from.endsWith("@g.us") ? "Group" : (num(from) ? "@" + num(from) : "Private");
+    const mentions = [...new Set([rawSender, rawDeleter, ownNum ? ownNum + "@s.whatsapp.net" : ""].filter((j) => j && String(j).includes("@")))];
+    if (buf?.length && m?.type && MEDIA[m.type]) {
+      const meta = MEDIA[m.type];
+      const payload = { [meta.field]: buf, mimetype: item?.mimetype || m.data?.mimetype || meta.mime, mentions };
+      if (meta.field !== "sticker") payload.caption = card(sNum, dNum, chatLabel, txt);
+      if (m.type === "documentMessage") payload.fileName = item?.fileName || m.data?.fileName || "file";
+      if (await sendPrivateOnly(active, from, payload)) return true;
+    }
+    await sendPrivateOnly(active, from, { text: card(sNum, dNum, chatLabel, txt || (m?.type ? "[" + MEDIA[m.type].label + "]" : "Message")), mentions });
+    return true;
+  } catch (_) { return false; }
+}
+export async function registerAntifeatures(sock, botLabel) {
+  if (!sock?.ev || typeof sock.ev.on !== "function") return true;
+  regSock(sock, botLabel);
+  if (HOOKED.has(sock)) return true;
+  HOOKED.add(sock);
+  sock.ev.on("messages.upsert", async (m) => {
+    try {
+      regSock(sock, botLabel);
+      for (const msg of (Array.isArray(m?.messages) ? m.messages : [])) {
+        if (!msg) continue;
+        if (isRevoke(msg)) await onDelete({ sock, deleted: msg, botLabel });
+        else await cacheMediaMessage(msg, sock);
+      }
+    } catch (_) {}
+  });
+  sock.ev.on("messages.update", async (updates) => {
+    try {
+      regSock(sock, botLabel);
+      for (const u of (Array.isArray(updates) ? updates : [])) {
+        if (!u?.key) continue;
+        if (u.update?.message === null || isRevoke(u.update) || isRevoke(u)) {
+          await onDelete({ sock, deleted: { key: u.key, message: u.update?.message || u.message }, botLabel });
+        }
+      }
+    } catch (_) {}
+  });
+  return true;
+}
+export async function runAntifeatures(sock, msg) {
+  if (sock) regSock(sock);
+  if (msg) { if (isRevoke(msg)) await onDelete({ sock, deleted: msg }); else await cacheMediaMessage(msg, sock); }
+  return true;
+}
+export async function runAllUsersAntifeatures(sock, msg) {
+  if (sock) regSock(sock);
+  if (msg) { if (isRevoke(msg)) await onDelete({ sock, deleted: msg }); else await cacheMediaMessage(msg, sock); }
+  return true;
+}
+export const antifeatureModules = {};
+export default { name: "مضاد-حذف", flag: "antidelete", onDelete, cacheMediaMessage, registerAntifeatures, runAntifeatures, runAllUsersAntifeatures, antifeatureModules };
