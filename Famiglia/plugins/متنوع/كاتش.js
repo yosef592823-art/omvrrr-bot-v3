@@ -7,9 +7,8 @@ const MALE_FILE = path.resolve(__dirname, "../../Corleone/data/ta7fel.txt");
 const GIRL_FILE = path.resolve(__dirname, "../../Corleone/data/ta7fel_girl.txt");
 
 const BATCH_SIZE = 1;
-const BATCH_DELAY_MS = 520;
+const BATCH_DELAY_MS = 160;
 const LONG_LAUGH = "ه".repeat(74);
-const LAUGH_EMOJIS = ["😂😂😂", "😅😅😅"];
 const activeLoops = new Map();
 const cache = new Map();
 
@@ -53,9 +52,9 @@ function loadLines(filePath) {
   if (!fs.existsSync(filePath)) return [];
   const st = fs.statSync(filePath);
   const hit = cache.get(filePath);
-  if (hit && hit.mtimeMs === st.mtimeMs) return hit.lines;
+  if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) return hit.lines;
   const parsed = fs.readFileSync(filePath, "utf8").split(/\r?\n/).map(l => l.trim()).filter(l => l && !isPureLaughLine(l));
-  cache.set(filePath, { mtimeMs: st.mtimeMs, lines: parsed });
+  cache.set(filePath, { mtimeMs: st.mtimeMs, size: st.size, lines: parsed });
   return parsed;
 }
 
@@ -120,10 +119,6 @@ function buildPayload(chatJid, targetJid, actorLabel, roasts, state) {
     state.nextLongLaughAt = nextLongLaughThreshold();
     return { text: LONG_LAUGH };
   }
-  if (Math.random() < 0.16) {
-    const emoji = LAUGH_EMOJIS[Math.floor(Math.random() * LAUGH_EMOJIS.length)];
-    return { text: emoji };
-  }
   const idx = ((state.lineIndex || 0) % roasts.length + roasts.length) % roasts.length;
   state.lineIndex = idx + 1;
   const line = roasts[idx];
@@ -163,7 +158,7 @@ export default {
         void Promise.allSettled(tasks);
       }
       if (!state.stopped && activeLoops.get(chatKey)?.sessionId === state.sessionId) state.timer = setTimeout(runBatch, BATCH_DELAY_MS);
-    }
+    };
     state.timer = setTimeout(runBatch, 0);
   },
 };
