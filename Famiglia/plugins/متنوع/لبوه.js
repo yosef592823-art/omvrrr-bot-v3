@@ -10,7 +10,7 @@ const FILE_CANDIDATES = [
 ];
 
 const BATCH_SIZE = 1;
-const BATCH_DELAY_MS = 120;
+const BATCH_DELAY_MS = 150;
 const MAX_PENDING_QUEUE = 2;
 const activeLoops = new Map();
 const cache = new Map();
@@ -30,16 +30,23 @@ function normalizeArabicCmd(str) {
     .replace(/[\u064B-\u065F]/g, "");
 }
 
-function isStopCommand(cmdName, text) {
-  const c = normalizeArabicCmd(cmdName);
-  const t = normalizeArabicCmd(text);
-  return (
-    c === "خلاص" ||
-    c.endsWith("خلاص") ||
-    t === "خلاص" ||
-    t.endsWith("خلاص") ||
-    /(?:^|\s)خلاص(?:\s|$)/.test(t)
-  );
+function isStopCommand(cmdName, text, msg) {
+  const bodyText =
+    msg?.message?.conversation ||
+    msg?.message?.extendedTextMessage?.text ||
+    msg?.message?.imageMessage?.caption ||
+    msg?.message?.videoMessage?.caption ||
+    "";
+  const candidates = [cmdName, text, bodyText];
+  return candidates.some((val) => {
+    const n = normalizeArabicCmd(val);
+    return (
+      n === "خلاص" ||
+      n.endsWith("خلاص") ||
+      /(?:^|\s)خلاص(?:\s|$)/.test(n) ||
+      n.includes("خلاص")
+    );
+  });
 }
 
 function getContextInfo(msg) {
@@ -101,32 +108,22 @@ function loadLines(filePath) {
   return parsed;
 }
 
-function purgeSessions(keysToMatch = [], forceAll = false) {
+function purgeAllSessions() {
   globalEpoch++;
-  const matchSet = new Set(keysToMatch.filter(Boolean));
   let cleared = 0;
-  for (const [k, ex] of activeLoops.entries()) {
-    const matches =
-      forceAll ||
-      matchSet.size === 0 ||
-      matchSet.has(k) ||
-      (ex.chatKey && matchSet.has(ex.chatKey)) ||
-      (ex.rawChatKey && matchSet.has(ex.rawChatKey)) ||
-      Array.from(matchSet).some((m) => String(k).endsWith(":" + m) || String(ex.chatKey || "").endsWith(":" + m));
-    if (matches) {
-      ex.stopped = true;
-      if (Array.isArray(ex.pendingQueue)) {
-        ex.pendingQueue.length = 0;
-      }
-      if (ex.timer) {
-        clearTimeout(ex.timer);
-        ex.timer = null;
-      }
-      ex.sinceMention = 0;
-      activeLoops.delete(k);
-      cleared++;
+  for (const [, ex] of activeLoops.entries()) {
+    ex.stopped = true;
+    if (Array.isArray(ex.pendingQueue)) {
+      ex.pendingQueue.length = 0;
     }
+    if (ex.timer) {
+      clearTimeout(ex.timer);
+      ex.timer = null;
+    }
+    ex.sinceMention = 0;
+    cleared++;
   }
+  activeLoops.clear();
   return cleared;
 }
 
@@ -190,13 +187,13 @@ export default {
   command: ["لبوه", "خلاص"],
   description: "تشغيل تلقائي لأسطر كيب بنات.txt في الخاص والجروب حتى أمر خلاص",
   async run({ sock, from, sender, msg, args, text, cmdName, reply }) {
-    const rawChatKey = from || msg?.key?.remoteJid;
-
-    if (isStopCommand(cmdName, text)) {
-      purgeSessions([rawChatKey], true);
+    if (isStopCommand(cmdName, text, msg)) {
+      const stoppedCount = purgeAllSessions();
+      await reply(stoppedCount > 0 ? "🛑 تم الإيقاف." : "🛑 مفيش تشغيل شغال.");
       return;
     }
 
+    const rawChatKey = from || msg?.key?.remoteJid;
     if (!rawChatKey) return;
     const sockTag = String(sock?.user?.id || sock?.__num || "sock").split(":")[0].split("@")[0];
     const chatKey = `${sockTag}:${rawChatKey}`;
@@ -213,7 +210,7 @@ export default {
     }
 
     const actorLabel = resolveTriggerActor(msg, sender);
-    purgeSessions([chatKey, rawChatKey], false);
+    purgeAllSessions();
 
     const currentEpoch = globalEpoch;
     const state = createFreshSession(chatKey, rawChatKey, targetJid, actorLabel, lines, currentEpoch);
@@ -225,7 +222,7 @@ export default {
         return;
       }
       if (!state.lines?.length) {
-        purgeSessions([chatKey, rawChatKey], false);
+        purgeAllSessions();
         return;
       }
       if (state.pendingQueue.length < MAX_PENDING_QUEUE) {
