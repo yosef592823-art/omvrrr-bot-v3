@@ -7,7 +7,7 @@ const MALE_FILE = path.resolve(__dirname, "../../Corleone/data/ta7fel.txt");
 const GIRL_FILE = path.resolve(__dirname, "../../Corleone/data/ta7fel_girl.txt");
 
 const BATCH_SIZE = 1;
-const BATCH_DELAY_MS = 160;
+const BATCH_DELAY_MS = 120;
 const LONG_LAUGH = "ه".repeat(74);
 const activeLoops = new Map();
 const cache = new Map();
@@ -17,7 +17,15 @@ function isPureLaughLine(str) {
 }
 
 function getContextInfo(msg) {
-  return msg?.message?.extendedTextMessage?.contextInfo || msg?.message?.imageMessage?.contextInfo || msg?.message?.videoMessage?.contextInfo || msg?.message?.audioMessage?.contextInfo || msg?.message?.documentMessage?.contextInfo || msg?.message?.stickerMessage?.contextInfo || {};
+  return (
+    msg?.message?.extendedTextMessage?.contextInfo ||
+    msg?.message?.imageMessage?.contextInfo ||
+    msg?.message?.videoMessage?.contextInfo ||
+    msg?.message?.audioMessage?.contextInfo ||
+    msg?.message?.documentMessage?.contextInfo ||
+    msg?.message?.stickerMessage?.contextInfo ||
+    {}
+  );
 }
 
 function extractNumber(v) {
@@ -53,15 +61,25 @@ function loadLines(filePath) {
   const st = fs.statSync(filePath);
   const hit = cache.get(filePath);
   if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) return hit.lines;
-  const parsed = fs.readFileSync(filePath, "utf8").split(/\r?\n/).map(l => l.trim()).filter(l => l && !isPureLaughLine(l));
+  const parsed = fs
+    .readFileSync(filePath, "utf8")
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l && !isPureLaughLine(l));
   cache.set(filePath, { mtimeMs: st.mtimeMs, size: st.size, lines: parsed });
   return parsed;
 }
 
-function purgeSessions(chatKey) {
+function purgeSessions(keysToMatch = []) {
+  const matchSet = new Set(keysToMatch.filter(Boolean));
   let cleared = 0;
   for (const [k, ex] of activeLoops.entries()) {
-    if (!chatKey || k === chatKey || ex.chatJid === chatKey || ex.sessionId) {
+    const matches =
+      matchSet.size === 0 ||
+      matchSet.has(k) ||
+      (ex.chatKey && matchSet.has(ex.chatKey)) ||
+      (ex.chatJid && matchSet.has(ex.chatJid));
+    if (matches) {
       ex.stopped = true;
       if (ex.timer) {
         clearTimeout(ex.timer);
@@ -76,13 +94,22 @@ function purgeSessions(chatKey) {
   return cleared;
 }
 
-function createFreshSession(chatKey, targetJid, actorLabel, filePath, totalLines) {
+function nextMentionThreshold() {
+  return 5 + Math.floor(Math.random() * 4);
+}
+
+function nextLongLaughThreshold() {
+  return 10 + Math.floor(Math.random() * 6);
+}
+
+function createFreshSession(chatKey, rawChatKey, targetJid, actorLabel, filePath, totalLines) {
   const startIndex = totalLines > 0 ? Math.floor(Math.random() * totalLines) : 0;
   return {
     sessionId: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
     stopped: false,
     timer: null,
-    chatJid: chatKey,
+    chatKey,
+    chatJid: rawChatKey,
     targetJid,
     actorLabel,
     filePath,
@@ -90,16 +117,8 @@ function createFreshSession(chatKey, targetJid, actorLabel, filePath, totalLines
     sinceMention: 0,
     nextMentionAt: nextMentionThreshold(),
     sinceLongLaugh: 0,
-    nextLongLaughAt: nextLongLaughThreshold()
+    nextLongLaughAt: nextLongLaughThreshold(),
   };
-}
-
-function nextMentionThreshold() {
-  return 5 + Math.floor(Math.random() * 4);
-}
-
-function nextLongLaughThreshold() {
-  return 10 + Math.floor(Math.random() * 6);
 }
 
 function buildPayload(chatJid, targetJid, actorLabel, roasts, state) {
@@ -119,7 +138,7 @@ function buildPayload(chatJid, targetJid, actorLabel, roasts, state) {
     state.nextLongLaughAt = nextLongLaughThreshold();
     return { text: LONG_LAUGH };
   }
-  const idx = ((state.lineIndex || 0) % roasts.length + roasts.length) % roasts.length;
+  const idx = (((state.lineIndex || 0) % roasts.length) + roasts.length) % roasts.length;
   state.lineIndex = idx + 1;
   const line = roasts[idx];
   return { text: line.replace(/@user/g, actorLabel).trim() || line };
@@ -130,35 +149,54 @@ export default {
   command: ["كاتش", "نيكو", "ككسمك", "هنيكك", "خلاص"],
   description: "يبدأ من مكان عشوائي في ملف الشتايم ويكمل بالترتيب مع ضحك 74 هـ كل 10-15 ومنشن 5-8 في الجروبات حتى .خلاص",
   async run({ sock, from, sender, msg, args, text, cmdName, reply }) {
-    const rawCmd = String(cmdName || text || "").trim();
+    const rawCmd = String(cmdName || text || "").trim().replace(/^[.!/#]+/, "");
+    const rawText = String(text || cmdName || "").trim();
     const rawChatKey = from || msg?.key?.remoteJid;
+    if (!rawChatKey) return;
+
     const sockTag = String(sock?.user?.id || sock?.__num || "sock").split(":")[0].split("@")[0];
     const chatKey = `${sockTag}:${rawChatKey}`;
-    if (rawCmd === "خلاص" || rawCmd.endsWith("خلاص")) {
-      purgeSessions(chatKey);
+
+    if (rawCmd === "خلاص" || rawCmd.endsWith("خلاص") || /(?:^|\s)خلاص(?:\s|$)/.test(rawText)) {
+      purgeSessions([chatKey, rawChatKey]);
       return;
     }
+
     const targetJid = resolveTargetJid(msg, chatKey, args, text);
     if (!targetJid) return await reply("*اعمل/ي ريب علي اللبوة/المتناكه الي هتتهزق 😜*");
+
     const girl = isGirlCmd(cmdName, text);
     const filePath = girl && fs.existsSync(GIRL_FILE) ? GIRL_FILE : MALE_FILE;
     const roasts = loadLines(filePath);
     if (!roasts.length) return await reply("⚠️ ملف الشتايم فارغ، أضف سطور بداخله أولاً.");
+
     const actorLabel = resolveTriggerActor(msg, sender);
-    purgeSessions(chatKey);
-    const state = createFreshSession(chatKey, targetJid, actorLabel, filePath, roasts.length);
+    purgeSessions([chatKey, rawChatKey]);
+
+    const state = createFreshSession(chatKey, rawChatKey, targetJid, actorLabel, filePath, roasts.length);
     activeLoops.set(chatKey, state);
+
     const runBatch = () => {
       if (state.stopped || activeLoops.get(chatKey)?.sessionId !== state.sessionId) return;
       const cur = loadLines(filePath);
-      if (!cur.length) { purgeSessions(chatKey); return; }
+      if (!cur.length) {
+        purgeSessions([chatKey, rawChatKey]);
+        return;
+      }
       if (typeof sock?.sendMessage === "function") {
         const tasks = [];
-        for (let i = 0; i < BATCH_SIZE; i++) tasks.push(sock.sendMessage(rawChatKey, buildPayload(rawChatKey, targetJid, actorLabel, cur, state)).catch(() => {}));
+        for (let i = 0; i < BATCH_SIZE; i++) {
+          tasks.push(
+            sock.sendMessage(rawChatKey, buildPayload(rawChatKey, targetJid, actorLabel, cur, state)).catch(() => {})
+          );
+        }
         void Promise.allSettled(tasks);
       }
-      if (!state.stopped && activeLoops.get(chatKey)?.sessionId === state.sessionId) state.timer = setTimeout(runBatch, BATCH_DELAY_MS);
+      if (!state.stopped && activeLoops.get(chatKey)?.sessionId === state.sessionId) {
+        state.timer = setTimeout(runBatch, BATCH_DELAY_MS);
+      }
     };
+
     state.timer = setTimeout(runBatch, 0);
   },
 };

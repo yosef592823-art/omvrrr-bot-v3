@@ -10,7 +10,7 @@ const FILE_CANDIDATES = [
 ];
 
 const BATCH_SIZE = 1;
-const BATCH_DELAY_MS = 90;
+const BATCH_DELAY_MS = 120;
 const LONG_LAUGH = "ه".repeat(74);
 const activeLoops = new Map();
 const cache = new Map();
@@ -74,10 +74,16 @@ function loadLines(filePath) {
   return parsed;
 }
 
-function purgeSessions(chatKey) {
+function purgeSessions(keysToMatch = []) {
+  const matchSet = new Set(keysToMatch.filter(Boolean));
   let cleared = 0;
   for (const [k, ex] of activeLoops.entries()) {
-    if (!chatKey || k === chatKey || ex.chatKey === chatKey) {
+    const matches =
+      matchSet.size === 0 ||
+      matchSet.has(k) ||
+      (ex.chatKey && matchSet.has(ex.chatKey)) ||
+      (ex.rawChatKey && matchSet.has(ex.rawChatKey));
+    if (matches) {
       ex.stopped = true;
       if (ex.timer) {
         clearTimeout(ex.timer);
@@ -148,14 +154,15 @@ export default {
   description: "تشغيل تلقائي لأسطر كيب بنات.txt في الخاص والجروب حتى أمر خلاص",
   async run({ sock, from, sender, msg, args, text, cmdName, reply }) {
     const rawCmd = String(cmdName || text || "").trim().replace(/^[.!/#]+/, "");
+    const rawText = String(text || cmdName || "").trim();
     const rawChatKey = from || msg?.key?.remoteJid;
     if (!rawChatKey) return;
 
     const sockTag = String(sock?.user?.id || sock?.__num || "sock").split(":")[0].split("@")[0];
     const chatKey = `${sockTag}:${rawChatKey}`;
 
-    if (rawCmd === "خلاص" || rawCmd.endsWith("خلاص")) {
-      purgeSessions(chatKey);
+    if (rawCmd === "خلاص" || rawCmd.endsWith("خلاص") || /(?:^|\s)خلاص(?:\s|$)/.test(rawText)) {
+      purgeSessions([chatKey, rawChatKey]);
       return;
     }
 
@@ -171,7 +178,7 @@ export default {
     }
 
     const actorLabel = resolveTriggerActor(msg, sender);
-    purgeSessions(chatKey);
+    purgeSessions([chatKey, rawChatKey]);
 
     const state = createFreshSession(chatKey, rawChatKey, targetJid, actorLabel, filePath, lines.length);
     activeLoops.set(chatKey, state);
@@ -180,7 +187,7 @@ export default {
       if (state.stopped || activeLoops.get(chatKey)?.sessionId !== state.sessionId) return;
       const cur = loadLines(filePath);
       if (!cur.length) {
-        purgeSessions(chatKey);
+        purgeSessions([chatKey, rawChatKey]);
         return;
       }
       if (typeof sock?.sendMessage === "function") {
