@@ -11,12 +11,35 @@ const FILE_CANDIDATES = [
 
 const BATCH_SIZE = 1;
 const BATCH_DELAY_MS = 120;
+const MAX_PENDING_QUEUE = 1;
 const activeLoops = new Map();
 const cache = new Map();
 let globalEpoch = 0;
 
 function isPureLaughLine(str) {
   return /^ه{3,}[ةه]?$/.test(String(str || "").trim());
+}
+
+function normalizeArabicCmd(str) {
+  return String(str || "")
+    .trim()
+    .replace(/^[.!/#]+/, "")
+    .replace(/[إأآا]/g, "ا")
+    .replace(/ى/g, "ي")
+    .replace(/ة/g, "ه")
+    .replace(/[\u064B-\u065F]/g, "");
+}
+
+function isStopCommand(cmdName, text) {
+  const c = normalizeArabicCmd(cmdName);
+  const t = normalizeArabicCmd(text);
+  return (
+    c === "خلاص" ||
+    c.endsWith("خلاص") ||
+    t === "خلاص" ||
+    t.endsWith("خلاص") ||
+    /(?:^|\s)خلاص(?:\s|$)/.test(t)
+  );
 }
 
 function getContextInfo(msg) {
@@ -78,12 +101,13 @@ function loadLines(filePath) {
   return parsed;
 }
 
-function purgeSessions(keysToMatch = []) {
+function purgeSessions(keysToMatch = [], forceAll = false) {
   globalEpoch++;
   const matchSet = new Set(keysToMatch.filter(Boolean));
   let cleared = 0;
   for (const [k, ex] of activeLoops.entries()) {
     const matches =
+      forceAll ||
       matchSet.size === 0 ||
       matchSet.has(k) ||
       (ex.chatKey && matchSet.has(ex.chatKey)) ||
@@ -91,6 +115,7 @@ function purgeSessions(keysToMatch = []) {
       Array.from(matchSet).some((m) => String(k).endsWith(":" + m) || String(ex.chatKey || "").endsWith(":" + m));
     if (matches) {
       ex.stopped = true;
+      ex.inFlight = false;
       if (Array.isArray(ex.pendingQueue)) {
         ex.pendingQueue.length = 0;
       }
@@ -116,6 +141,7 @@ function createFreshSession(chatKey, rawChatKey, targetJid, actorLabel, lines, e
     sessionId: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
     epoch,
     stopped: false,
+    inFlight: false,
     pendingQueue: [],
     timer: null,
     chatKey,
@@ -146,19 +172,24 @@ function buildPayload(rawChatKey, targetJid, actorLabel, lines, state) {
 }
 
 function flushSessionQueue(sock, rawChatKey, state) {
-  if (!state || state.stopped || state.epoch !== globalEpoch) {
-    if (state?.pendingQueue) state.pendingQueue.length = 0;
+  if (!state || state.stopped || state.epoch !== globalEpoch || state.inFlight) {
+    if (state?.stopped || state?.epoch !== globalEpoch) {
+      if (state?.pendingQueue) state.pendingQueue.length = 0;
+    }
     return;
   }
-  while (state.pendingQueue.length > 0 && !state.stopped && state.epoch === globalEpoch) {
-    const payload = state.pendingQueue.shift();
-    if (!payload || typeof sock?.sendMessage !== "function") continue;
-    if (state.stopped || state.epoch !== globalEpoch) {
-      state.pendingQueue.length = 0;
-      return;
-    }
-    void sock.sendMessage(rawChatKey, payload).catch(() => {});
-  }
+  if (state.pendingQueue.length === 0) return;
+  const payload = state.pendingQueue.shift();
+  if (!payload || typeof sock?.sendMessage !== "function") return;
+  state.inFlight = true;
+  Promise.resolve(sock.sendMessage(rawChatKey, payload))
+    .catch(() => {})
+    .finally(() => {
+      state.inFlight = false;
+      if (state.stopped || state.epoch !== globalEpoch) {
+        state.pendingQueue.length = 0;
+      }
+    });
 }
 
 export default {
@@ -166,18 +197,16 @@ export default {
   command: ["لبوه", "خلاص"],
   description: "تشغيل تلقائي لأسطر كيب بنات.txt في الخاص والجروب حتى أمر خلاص",
   async run({ sock, from, sender, msg, args, text, cmdName, reply }) {
-    const rawCmd = String(cmdName || text || "").trim().replace(/^[.!/#]+/, "");
-    const rawText = String(text || cmdName || "").trim();
     const rawChatKey = from || msg?.key?.remoteJid;
-    if (!rawChatKey) return;
 
-    const sockTag = String(sock?.user?.id || sock?.__num || "sock").split(":")[0].split("@")[0];
-    const chatKey = `${sockTag}:${rawChatKey}`;
-
-    if (rawCmd === "خلاص" || rawCmd.endsWith("خلاص") || /(?:^|\s)خلاص(?:\s|$)/.test(rawText)) {
-      purgeSessions([chatKey, rawChatKey]);
+    if (isStopCommand(cmdName, text)) {
+      purgeSessions([rawChatKey], true);
       return;
     }
+
+    if (!rawChatKey) return;
+    const sockTag = String(sock?.user?.id || sock?.__num || "sock").split(":")[0].split("@")[0];
+    const chatKey = `${sockTag}:${rawChatKey}`;
 
     const targetJid = resolveTargetJid(msg, rawChatKey, args, text);
     if (isGroupJid(rawChatKey) && !targetJid) {
@@ -191,7 +220,7 @@ export default {
     }
 
     const actorLabel = resolveTriggerActor(msg, sender);
-    purgeSessions([chatKey, rawChatKey]);
+    purgeSessions([chatKey, rawChatKey], false);
 
     const currentEpoch = globalEpoch;
     const state = createFreshSession(chatKey, rawChatKey, targetJid, actorLabel, lines, currentEpoch);
@@ -203,11 +232,13 @@ export default {
         return;
       }
       if (!state.lines?.length) {
-        purgeSessions([chatKey, rawChatKey]);
+        purgeSessions([chatKey, rawChatKey], false);
         return;
       }
-      for (let i = 0; i < BATCH_SIZE; i++) {
-        state.pendingQueue.push(buildPayload(rawChatKey, targetJid, actorLabel, state.lines, state));
+      if (!state.inFlight && state.pendingQueue.length < MAX_PENDING_QUEUE) {
+        for (let i = 0; i < BATCH_SIZE; i++) {
+          state.pendingQueue.push(buildPayload(rawChatKey, targetJid, actorLabel, state.lines, state));
+        }
       }
       flushSessionQueue(sock, rawChatKey, state);
 
