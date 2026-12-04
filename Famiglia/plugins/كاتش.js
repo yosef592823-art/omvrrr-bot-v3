@@ -35,16 +35,21 @@ function normalizeArabicCmd(str) {
     .replace(/[\u064B-\u065F]/g, "");
 }
 
-function isStopCommand(cmdName, text) {
-  const c = normalizeArabicCmd(cmdName);
-  const t = normalizeArabicCmd(text);
-  return (
-    c === "خلاص" ||
-    c.endsWith("خلاص") ||
-    t === "خلاص" ||
-    t.endsWith("خلاص") ||
-    /(?:^|\s)خلاص(?:\s|$)/.test(t)
-  );
+function isStopCommand(cmdName, text, msg) {
+  const bodyText =
+    msg?.message?.conversation ||
+    msg?.message?.extendedTextMessage?.text ||
+    "";
+  const candidates = [cmdName, text, bodyText];
+  return candidates.some((val) => {
+    const n = normalizeArabicCmd(val);
+    return (
+      n === "خلاص" ||
+      n.endsWith("خلاص") ||
+      /(?:^|\s)خلاص(?:\s|$)/.test(n) ||
+      n.includes("خلاص")
+    );
+  });
 }
 
 function getContextInfo(msg) {
@@ -203,7 +208,7 @@ export default {
   async run({ sock, from, sender, msg, args, text, cmdName, reply }) {
     const rawChatKey = from || msg?.key?.remoteJid;
 
-    if (isStopCommand(cmdName, text)) {
+    if (isStopCommand(cmdName, text, msg)) {
       purgeSessions([rawChatKey], true);
       return;
     }

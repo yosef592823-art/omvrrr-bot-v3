@@ -11,7 +11,7 @@ const FILE_CANDIDATES = [
 
 const BATCH_SIZE = 1;
 const BATCH_DELAY_MS = 120;
-const MAX_PENDING_QUEUE = 1;
+const MAX_PENDING_QUEUE = 2;
 const activeLoops = new Map();
 const cache = new Map();
 let globalEpoch = 0;
@@ -115,7 +115,6 @@ function purgeSessions(keysToMatch = [], forceAll = false) {
       Array.from(matchSet).some((m) => String(k).endsWith(":" + m) || String(ex.chatKey || "").endsWith(":" + m));
     if (matches) {
       ex.stopped = true;
-      ex.inFlight = false;
       if (Array.isArray(ex.pendingQueue)) {
         ex.pendingQueue.length = 0;
       }
@@ -141,7 +140,6 @@ function createFreshSession(chatKey, rawChatKey, targetJid, actorLabel, lines, e
     sessionId: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
     epoch,
     stopped: false,
-    inFlight: false,
     pendingQueue: [],
     timer: null,
     chatKey,
@@ -172,24 +170,19 @@ function buildPayload(rawChatKey, targetJid, actorLabel, lines, state) {
 }
 
 function flushSessionQueue(sock, rawChatKey, state) {
-  if (!state || state.stopped || state.epoch !== globalEpoch || state.inFlight) {
-    if (state?.stopped || state?.epoch !== globalEpoch) {
-      if (state?.pendingQueue) state.pendingQueue.length = 0;
-    }
+  if (!state || state.stopped || state.epoch !== globalEpoch) {
+    if (state?.pendingQueue) state.pendingQueue.length = 0;
     return;
   }
-  if (state.pendingQueue.length === 0) return;
-  const payload = state.pendingQueue.shift();
-  if (!payload || typeof sock?.sendMessage !== "function") return;
-  state.inFlight = true;
-  Promise.resolve(sock.sendMessage(rawChatKey, payload))
-    .catch(() => {})
-    .finally(() => {
-      state.inFlight = false;
-      if (state.stopped || state.epoch !== globalEpoch) {
-        state.pendingQueue.length = 0;
-      }
-    });
+  while (state.pendingQueue.length > 0 && !state.stopped && state.epoch === globalEpoch) {
+    const payload = state.pendingQueue.shift();
+    if (!payload || typeof sock?.sendMessage !== "function") continue;
+    if (state.stopped || state.epoch !== globalEpoch) {
+      state.pendingQueue.length = 0;
+      return;
+    }
+    void sock.sendMessage(rawChatKey, payload).catch(() => {});
+  }
 }
 
 export default {
@@ -235,7 +228,7 @@ export default {
         purgeSessions([chatKey, rawChatKey], false);
         return;
       }
-      if (!state.inFlight && state.pendingQueue.length < MAX_PENDING_QUEUE) {
+      if (state.pendingQueue.length < MAX_PENDING_QUEUE) {
         for (let i = 0; i < BATCH_SIZE; i++) {
           state.pendingQueue.push(buildPayload(rawChatKey, targetJid, actorLabel, state.lines, state));
         }
