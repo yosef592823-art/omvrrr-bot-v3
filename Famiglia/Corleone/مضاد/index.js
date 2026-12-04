@@ -1,243 +1,232 @@
-import { readdirSync } from "fs";
-import { join, dirname } from "path";
-import { fileURLToPath, pathToFileURL } from "url";
-import { WAMessageStubType } from "@whiskeysockets/baileys";
-import { log } from "../logger.js";
-import { db } from "../../database/db.js";
-
-const __dirname = dirname(fileURLToPath(import.meta.url));
-
-/** كل ملف .js في core/مضاد/ (عدا هذا الملف) هو مضاد مستقل. */
-async function loadModules() {
-  const modules = [];
-
-  let files;
-  try {
-    files = readdirSync(__dirname).filter((f) => f.endsWith(".js") && f !== "index.js");
-  } catch (e) {
-    log.warn(`تعذّر قراءة مجلد المضادات: ${e.message}`);
-    return modules;
+globalThis.messageCache = globalThis.messageCache || new Map();
+const CACHE = globalThis.messageCache;
+const SEEN = globalThis.__antideleteSeen || (globalThis.__antideleteSeen = new Map());
+const SOCKS = globalThis.__antideleteSocks || (globalThis.__antideleteSocks = new Map());
+const HOOKED = globalThis.__antideleteHooked || (globalThis.__antideleteHooked = new WeakSet());
+const MEDIA = {
+  imageMessage: { field: "image", kind: "image", mime: "image/jpeg", label: "ØµÙˆØ±Ø©" },
+  videoMessage: { field: "video", kind: "video", mime: "video/mp4", label: "ÙÙŠØ¯ÙŠÙˆ" },
+  audioMessage: { field: "audio", kind: "audio", mime: "audio/ogg; codecs=opus", label: "ØµÙˆØª" },
+  documentMessage: { field: "document", kind: "document", mime: "application/octet-stream", label: "Ù…Ù„Ù" },
+  stickerMessage: { field: "sticker", kind: "sticker", mime: "image/webp", label: "Ù…Ù„ØµÙ‚" }
+};
+function num(j) { return j ? String(j).split("@")[0].split(":")[0].replace(/[^0-9]/g, "") : ""; }
+function regSock(sock, label) {
+  if (!sock) return;
+  for (const k of [label, num(sock?.user?.id), num(sock?.user?.lid), "default"].filter(Boolean)) SOCKS.set(k, sock);
+  globalThis.__lastSock = sock;
+}
+function pickSock(sock, label, chat) {
+  if (sock && typeof sock.sendMessage === "function") { regSock(sock, label); return sock; }
+  if (label && SOCKS.get(label)?.sendMessage) return SOCKS.get(label);
+  if (chat && SOCKS.get(num(chat))?.sendMessage) return SOCKS.get(num(chat));
+  for (const [, v] of [...SOCKS.entries()].reverse()) if (v?.sendMessage) return v;
+  return globalThis.__lastSock || null;
+}
+function unwrap(m, d = 0) {
+  if (!m || typeof m !== "object" || d > 8) return m;
+  const n = m.ephemeralMessage?.message || m.viewOnceMessage?.message || m.viewOnceMessageV2?.message || m.viewOnceMessageV2Extension?.message || m.documentWithCaptionMessage?.message || m.editedMessage?.message || m.protocolMessage?.editedMessage || null;
+  return n ? unwrap(n, d + 1) : m;
+}
+function getText(o, d = 0) {
+  if (!o || typeof o !== "object" || d > 7) return "";
+  if (typeof o.text === "string" && o.text) return o.text;
+  if (typeof o.conversation === "string" && o.conversation) return o.conversation;
+  for (const k of ["extendedTextMessage", "imageMessage", "videoMessage", "documentMessage"]) {
+    if (o[k]?.text) return o[k].text;
+    if (o[k]?.caption) return o[k].caption;
   }
-
-  for (const file of files) {
+  for (const k of ["message", "msg", "rawMsg", "ephemeralMessage", "viewOnceMessage", "viewOnceMessageV2", "viewOnceMessageV2Extension", "editedMessage", "documentWithCaptionMessage"]) {
+    if (o[k]) { const r = getText(o[k], d + 1); if (r) return r; }
+  }
+  return "";
+}
+function getMedia(o, d = 0) {
+  if (!o || typeof o !== "object" || d > 8) return null;
+  for (const k of Object.keys(MEDIA)) {
+    const v = o[k];
+    if (v && typeof v === "object" && (v.url || v.mediaKey || v.directPath || v.fileSha256 || v.mimetype || Buffer.isBuffer(v))) return { type: k, data: v };
+  }
+  for (const k of Object.keys(o)) {
+    if (k === "protocolMessage") continue;
+    const r = getMedia(o[k], d + 1);
+    if (r) return r;
+  }
+  return null;
+}
+function findCached(id) {
+  if (!id) return null;
+  if (CACHE.has(id)) return CACHE.get(id);
+  for (const k of Object.getOwnPropertyNames(globalThis)) {
+    const v = globalThis[k];
+    if (v instanceof Map) {
+      if (v.has(id)) return v.get(id);
+      for (const [mk, mv] of v.entries()) if (String(mk).endsWith(":" + id) || String(mk) === String(id)) return mv;
+    }
+  }
+  return null;
+}
+async function toBuf(st) {
+  if (!st) return null;
+  if (Buffer.isBuffer(st)) return st;
+  const a = [];
+  for await (const c of st) a.push(Buffer.isBuffer(c) ? c : Buffer.from(c));
+  return a.length ? Buffer.concat(a) : null;
+}
+async function dlMedia(sock, id, type, data, srcs = []) {
+  if (!type || !MEDIA[type]) return null;
+  const meta = MEDIA[type];
+  const work = async () => {
     try {
-      const mod = await import(pathToFileURL(join(__dirname, file)).href);
-      if (!mod.default?.name) {
-        log.warn(`المضاد ${file} لا يصدّر default بـ name.`);
-        continue;
+      const b = await import("@whiskeysockets/baileys");
+      if (data && typeof b.downloadContentFromMessage === "function") {
+        const buf = await toBuf(await b.downloadContentFromMessage(data, meta.kind));
+        if (buf?.length) return buf;
       }
-      modules.push(mod.default);
-    } catch (e) {
-      log.warn(`تعذّر تحميل المضاد ${file}: ${e.message}`);
-    }
-  }
-
-  return modules;
+      if (typeof b.downloadMediaMessage === "function") {
+        for (const s of srcs) {
+          if (!s || typeof s !== "object") continue;
+          const m = getMedia(s) || (data ? { type, data } : null);
+          if (!m) continue;
+          const key = s?.key || { remoteJid: s?.remoteJid, id, participant: s?.participant };
+          for (const c of [{ key, message: { [m.type]: m.data } }, s?.message ? { key, message: s.message } : null, s].filter(Boolean)) {
+            try {
+              const buf = await b.downloadMediaMessage(c, "buffer", {}, { logger: console, reuploadRequest: sock?.updateMediaMessage });
+              if (buf?.length) return buf;
+            } catch (_) {}
+          }
+        }
+      }
+    } catch (_) {}
+    return null;
+  };
+  return await Promise.race([work(), new Promise((r) => setTimeout(() => r(null), 5000))]);
 }
-
-const modules = await loadModules();
-
-function cleanJid(jid = "") {
-  if (!jid) return "";
-  const at = jid.lastIndexOf("@");
-  if (at === -1) return jid.split(":")[0];
-  return `${jid.slice(0, at).split(":")[0]}@${jid.slice(at + 1)}`;
-}
-
-/** الرقم المجرّد من معرّف أو مقبس: "123:5@s.whatsapp.net" -> "123". */
-function numOf(jid = "") {
-  return String(jid).split("@")[0].split(":")[0];
-}
-
-/** هل البوت مشرف في هذه المجموعة؟ */
-async function isBotAdminIn(sock, groupJid) {
+export async function cacheMediaMessage(msg, sock) {
   try {
-    const meta = await sock.groupMetadata(groupJid);
-    const bot = cleanJid(sock.user?.id || "");
-    const botNum = bot.split("@")[0];
-    const p = meta?.participants?.find((x) => {
-      const id = cleanJid(x.id || "");
-      return id === bot || id.split("@")[0] === botNum;
-    });
-    return p?.admin === "admin" || p?.admin === "superadmin";
-  } catch {
-    return false;
-  }
-}
-
-/**
- * يمرّر الرسالة على المضادات المطابقة للفلتر.
- * يعيد true إذا تعامل أحدها مع الرسالة (فلا تُعالج كأمر).
- */
-async function runMods(filterFn, { sock, msg, from, sender, body, isBotAdmin, isAdmin, isOwner, isMod, botLabel, isCmd }) {
-  const groupData = db.getGroup(from);
-  const botSettings = db.getBotSettings(numOf(sock?.user?.id || ""));
-
-  for (const mod of modules) {
-    if (!mod.check || !filterFn(mod)) continue;
-    if (mod.flag && !(mod.global ? botSettings[mod.flag] : groupData?.[mod.flag])) continue;
-
-    try {
-      const handled = await mod.check({ sock, msg, from, sender, body, isBotAdmin, isAdmin, isOwner, isMod, botLabel, isCmd });
-      if (handled) return true;
-    } catch (e) {
-      log.error(`خطأ في ${mod.name}: ${e.message}`);
+    if (sock) regSock(sock);
+    const id = msg?.key?.id;
+    const raw = msg?.message;
+    if (!id || !raw || raw.protocolMessage) return;
+    const u = unwrap(raw) || raw;
+    const text = getText(u) || getText(raw);
+    const m = getMedia(u) || getMedia(raw);
+    if (!m && !text) return;
+    const rec = {
+      id,
+      remoteJid: msg?.key?.remoteJid || "",
+      fromMe: Boolean(msg?.key?.fromMe),
+      participant: msg?.key?.participant || msg?.participant || "",
+      rawMsg: msg,
+      mediaType: m?.type || null,
+      mediaData: m?.data || null,
+      text,
+      buffer: null,
+      mimetype: m?.data?.mimetype || (m ? MEDIA[m.type].mime : null),
+      caption: m?.data?.caption || "",
+      fileName: m?.data?.fileName || "file"
+    };
+    CACHE.set(id, rec);
+    if (m?.data) {
+      const buf = await dlMedia(sock || globalThis.__lastSock || null, id, m.type, m.data, [msg, { key: msg?.key, message: u }]);
+      if (buf?.length) { rec.buffer = buf; CACHE.set(id, rec); }
     }
+    if (CACHE.size > 4000) CACHE.delete(CACHE.keys().next().value);
+  } catch (_) {}
+}
+function isRevoke(msg) {
+  const pm = msg?.message?.protocolMessage || msg?.protocolMessage;
+  if (!pm) return false;
+  return pm.type === 0 || pm.type === "REVOKE" || pm.type === "MESSAGE_DELETE" || Boolean(pm.key?.id);
+}
+function card(s, dl, chatLabel, body) {
+  return ["ðŸ¤¦ðŸ»â€â™‚ï¸ Sender : @" + s, "ðŸ’¨ Delete By : @" + dl, chatLabel ? "ðŸ’¬ Chat : " + chatLabel : "", "â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€", body, "â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€", "Powered by omvrrr"].filter(Boolean).join("\n");
+}
+async function sendPrivateOnly(sock, from, payload) {
+  if (!sock || typeof sock.sendMessage !== "function") return false;
+  const ownNum = num(sock?.user?.id || globalThis.__lastSock?.user?.id);
+  const targets = [...new Set([ownNum ? ownNum + "@s.whatsapp.net" : "", sock?.user?.id, sock?.user?.lid, globalThis.__lastSock?.user?.id].filter(Boolean))];
+  for (const j of targets) {
+    try { await sock.sendMessage(j, payload); return true; } catch (_) {}
   }
-
   return false;
 }
-
-/** مضادات الحماية: تستهدف المخالفين، فلا تُشغَّل للمشرفين. */
-export async function runAntifeatures(ctx) {
-  return runMods((m) => !m.allUsers, ctx);
-}
-
-/** مضادات تعمل لكل الأعضاء بلا استثناء (رفع المستوى التلقائي). */
-export async function runAllUsersAntifeatures(ctx) {
-  return runMods((m) => !!m.allUsers, ctx);
-}
-
-/**
- * يربط أحداث الدخول والخروج والحذف بكل مضاد يملك onJoin/onLeave/onDelete.
- * كل معالج معزول بـ try/catch حتى لا يُسقط خطأ واحد البوت.
- */
-export function registerAntifeatures(sock, botLabel = "MAIN") {
-  // ذاكرة الرسائل الأصلية لاسترجاعها عند الحذف. المكتبة تحذف حمولة الرسالة من
-  // الحدث (تُبقي المفتاح فقط)، ولا تُصدّر ذاكرتها الداخلية، فنُبقي نسخة هنا.
-  const messageCache = new Map();
-  const MAX_CACHE_SIZE = 1000;
-
-  sock.ev.on("messages.upsert", ({ messages }) => {
-    for (const msg of messages || []) {
-      if (!msg?.key?.id) continue;
-      messageCache.set(msg.key.id, msg);
-      if (messageCache.size > MAX_CACHE_SIZE) messageCache.delete(messageCache.keys().next().value);
+export async function onDelete({ sock, deleted, cached, msgStore, botLabel }) {
+  try {
+    const pm = deleted?.message?.protocolMessage || deleted?.protocolMessage || {};
+    const key = pm.key?.id ? pm.key : (deleted?.key || {});
+    const from = key.remoteJid || deleted?.key?.remoteJid || deleted?.remoteJid || "";
+    const targetId = key.id || deleted?.key?.id || "";
+    if (!from || !targetId) return false;
+    const active = pickSock(sock, botLabel, from);
+    const dk = (botLabel || num(active?.user?.id) || "all") + ":" + from + ":" + targetId;
+    const now = Date.now();
+    if (SEEN.has(dk) && now - SEEN.get(dk) < 4000) return true;
+    SEEN.set(dk, now);
+    const storeItem = (msgStore && typeof msgStore.entries === "function")
+      ? Array.from(msgStore.entries()).reverse().find(([k]) => String(k).endsWith(":" + targetId) || String(k) === String(targetId))?.[1]
+      : null;
+    const item = findCached(targetId);
+    const txt = getText(item) || getText(cached) || getText(storeItem) || getText(deleted) || item?.caption || "";
+    const m = (item?.mediaType && MEDIA[item.mediaType] ? { type: item.mediaType, data: item.mediaData || getMedia(item)?.data } : null)
+      || getMedia(item?.rawMsg) || getMedia(item) || getMedia(cached?.message || cached) || getMedia(storeItem?.message || storeItem) || getMedia(deleted);
+    let buf = Buffer.isBuffer(item?.buffer) ? item.buffer : null;
+    if (!buf && m?.type) buf = await dlMedia(active, targetId, m.type, m.data, [item?.rawMsg, item, cached?.message, cached, storeItem?.message, storeItem, deleted]);
+    const ownNum = num(active?.user?.id || globalThis.__lastSock?.user?.id);
+    const rawSender = item?.participant || cached?.participant || key.participant || (item?.fromMe || deleted?.key?.fromMe ? ownNum : from);
+    const rawDeleter = deleted?.key?.participant || deleted?.participant || key.participant || (deleted?.key?.fromMe ? ownNum : from);
+    const sNum = num(rawSender) || ownNum || "Ù…Ø¬Ù‡ÙˆÙ„";
+    const dNum = num(rawDeleter) || sNum;
+    const chatLabel = from.endsWith("@g.us") ? "Group" : (num(from) ? "@" + num(from) : "Private");
+    const mentions = [...new Set([rawSender, rawDeleter, ownNum ? ownNum + "@s.whatsapp.net" : ""].filter((j) => j && String(j).includes("@")))];
+    if (buf?.length && m?.type && MEDIA[m.type]) {
+      const meta = MEDIA[m.type];
+      const payload = { [meta.field]: buf, mimetype: item?.mimetype || m.data?.mimetype || meta.mime, mentions };
+      if (meta.field !== "sticker") payload.caption = card(sNum, dNum, chatLabel, txt);
+      if (m.type === "documentMessage") payload.fileName = item?.fileName || m.data?.fileName || "file";
+      if (await sendPrivateOnly(active, from, payload)) return true;
     }
-  });
-
-  // حالات واتساب (status@broadcast) لا تخص مجموعة، فتُمرَّر للمضادات العامة وحدها.
-  // إعداداتها خاصة برقم البوت نفسه، فيتحكم كل بوت في مشاهدة حالاته مستقلاً.
-  sock.ev.on("messages.upsert", async ({ messages }) => {
-    if (!Array.isArray(messages)) return;
-
-    const statuses = messages.filter((m) => m?.key?.remoteJid === "status@broadcast");
-    if (!statuses.length) return;
-
-    const botSettings = db.getBotSettings(numOf(sock?.user?.id || ""));
-    const mods = modules.filter((m) => m.global && m.onStatus && (!m.flag || botSettings[m.flag]));
-    if (!mods.length) return;
-
-    for (const msg of statuses) {
-      for (const mod of mods) {
-        try {
-          await mod.onStatus({ sock, msg, botLabel });
-        } catch (e) {
-          log.error(`خطأ في ${mod.name}: ${e.message}`);
-        }
-      }
-    }
-  });
-
-  sock.ev.on("group-participants.update", async ({ id, participants, action, author, authorPn, authorUsername }) => {
-    if (!id?.endsWith("@g.us") || !Array.isArray(participants)) return;
-
+    await sendPrivateOnly(active, from, { text: card(sNum, dNum, chatLabel, txt || (m?.type ? "[" + MEDIA[m.type].label + "]" : "Message")), mentions });
+    return true;
+  } catch (_) { return false; }
+}
+export async function registerAntifeatures(sock, botLabel) {
+  if (!sock?.ev || typeof sock.ev.on !== "function") return true;
+  regSock(sock, botLabel);
+  if (HOOKED.has(sock)) return true;
+  HOOKED.add(sock);
+  sock.ev.on("messages.upsert", async (m) => {
     try {
-      const groupData = db.getGroup(id);
-      const isBotAdmin = await isBotAdminIn(sock, id);
-
-      for (const mod of modules) {
-        if (mod.flag && !groupData?.[mod.flag]) continue;
-
-        const fn =
-          action === "add" ? mod.onJoin :
-          action === "remove" || action === "leave" ? mod.onLeave :
-          action === "promote" ? mod.onPromote :
-          action === "demote" ? mod.onDemote :
-          null;
-        if (!fn) continue;
-
-        try {
-          await fn({ sock, groupJid: id, participants, isBotAdmin, botLabel, actor: author, actorPn: authorPn, actorUsername: authorUsername });
-        } catch (e) {
-          log.error(`خطأ في ${mod.name}: ${e.message}`);
-        }
+      regSock(sock, botLabel);
+      for (const msg of (Array.isArray(m?.messages) ? m.messages : [])) {
+        if (!msg) continue;
+        if (isRevoke(msg)) await onDelete({ sock, deleted: msg, botLabel });
+        else await cacheMediaMessage(msg, sock);
       }
-    } catch (e) {
-      log.error(`[${botLabel}] خطأ في حدث المشاركين: ${e.message}`);
-    }
+    } catch (_) {}
   });
-
-  // تغييرات بيانات المجموعة (الاسم، الوصف، الإعدادات). الجرد الجماعي يبثّ البيانات
-  // كاملة بلا `author`، فيتجاهله المضاد الذي يميّز التغيير الحقيقي بالفاعل.
-  sock.ev.on("groups.update", async (updates) => {
-    if (!Array.isArray(updates)) return;
-
-    for (const update of updates) {
-      const groupJid = update?.id;
-      if (!groupJid?.endsWith("@g.us")) continue;
-
-      try {
-        const groupData = db.getGroup(groupJid);
-        for (const mod of modules) {
-          if (!mod.onGroupUpdate) continue;
-          if (mod.flag && !groupData?.[mod.flag]) continue;
-
-          try {
-            await mod.onGroupUpdate({ sock, groupJid, update, botLabel });
-          } catch (e) {
-            log.error(`خطأ في ${mod.name}: ${e.message}`);
-          }
-        }
-      } catch (e) {
-        log.error(`[${botLabel}] خطأ في حدث المجموعة: ${e.message}`);
-      }
-    }
-  });
-
-  // الحذف يصل كتحديث بروتوكول REVOKE. المكتبة توفّر `message.deleted` عند تفعيل
-  // vaultOptions، لكنه يتطلب خيارات إنشاء المقبس؛ نستمع للتحديث الخام هنا ليعمل
-  // في كل المقابس بلا شرط. الرسالة الأصلية تُجلب من الذاكرة عبر WAMessage.key.
   sock.ev.on("messages.update", async (updates) => {
-    if (!Array.isArray(updates)) return;
-
-    for (const update of updates) {
-      if (update?.update?.messageStubType !== WAMessageStubType.REVOKE) continue;
-
-      const original = update.update.key;
-      const from = original?.remoteJid || update.key?.remoteJid || "";
-      if (!from.endsWith("@g.us") || !original?.id) continue;
-
-      try {
-        const groupData = db.getGroup(from);
-        for (const mod of modules) {
-          if (!mod.onDelete) continue;
-          if (mod.flag && !groupData?.[mod.flag]) continue;
-
-          try {
-            const deleted = messageCache.get(original.id);
-            if (!deleted) continue;
-            await mod.onDelete({ sock, deleted, botLabel });
-          } catch (e) {
-            log.error(`خطأ في ${mod.name}: ${e.message}`);
-          }
+    try {
+      regSock(sock, botLabel);
+      for (const u of (Array.isArray(updates) ? updates : [])) {
+        if (!u?.key) continue;
+        if (u.update?.message === null || isRevoke(u.update) || isRevoke(u)) {
+          await onDelete({ sock, deleted: { key: u.key, message: u.update?.message || u.message }, botLabel });
         }
-      } catch (e) {
-        log.error(`[${botLabel}] خطأ في حدث الحذف: ${e.message}`);
       }
-    }
+    } catch (_) {}
   });
-
-  log.info(`[${botLabel}] المضادات مُفعّلة: ${modules.map((m) => m.name).join("، ")}`);
+  return true;
 }
-
-/** سجل المضادات: يُستخدم بواسطة أمر التحكم الواحد في plugins/. */
-export const antifeatures = modules.map((m) => ({
-  name: m.name,
-  flag: m.flag,
-  global: !!m.global,
-  mode: m.mode || null,
-}));
-/** الوحدات الخام: للدوالّ الاختيارية (status/button/run) في لوحة التحكم. */
-export const antifeatureModules = modules;
-export const antifeatureNames = modules.map((m) => m.name);
+export async function runAntifeatures(sock, msg) {
+  if (sock) regSock(sock);
+  if (msg) { if (isRevoke(msg)) await onDelete({ sock, deleted: msg }); else await cacheMediaMessage(msg, sock); }
+  return true;
+}
+export async function runAllUsersAntifeatures(sock, msg) {
+  if (sock) regSock(sock);
+  if (msg) { if (isRevoke(msg)) await onDelete({ sock, deleted: msg }); else await cacheMediaMessage(msg, sock); }
+  return true;
+}
+export const antifeatureModules = {};
+export default { name: "Ù…Ø¶Ø§Ø¯-Ø­Ø°Ù", flag: "antidelete", onDelete, cacheMediaMessage, registerAntifeatures, runAntifeatures, runAllUsersAntifeatures, antifeatureModules };
