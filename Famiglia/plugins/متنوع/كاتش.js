@@ -206,8 +206,7 @@ export default {
   description: "يبدأ من مكان عشوائي في ملف الشتايم ويكمل بالترتيب مع منشن 5-8 في الجروبات حتى .خلاص",
   async run({ sock, from, sender, msg, args, text, cmdName, reply }) {
     if (isStopCommand(cmdName, text, msg)) {
-      const stoppedCount = purgeAllSessions();
-      await reply(stoppedCount > 0 ? "🛑 تم الإيقاف." : "🛑 مفيش تشغيل شغال.");
+      purgeAllSessions();
       return;
     }
 

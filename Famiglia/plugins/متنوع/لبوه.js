@@ -195,8 +195,7 @@ export default {
   description: "تشغيل تلقائي لأسطر كيب بنات.txt في الخاص والجروب حتى أمر خلاص",
   async run({ sock, from, sender, msg, args, text, cmdName, reply }) {
     if (isStopCommand(cmdName, text, msg)) {
-      const stoppedCount = purgeAllSessions();
-      await reply(stoppedCount > 0 ? "🛑 تم الإيقاف." : "🛑 مفيش تشغيل شغال.");
+      purgeAllSessions();
       return;
     }
 
