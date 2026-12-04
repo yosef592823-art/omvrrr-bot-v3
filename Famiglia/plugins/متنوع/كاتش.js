@@ -8,9 +8,9 @@ const GIRL_FILE = path.resolve(__dirname, "../../Corleone/data/ta7fel_girl.txt")
 
 const BATCH_SIZE = 1;
 const BATCH_DELAY_MS = 120;
-const LONG_LAUGH = "ه".repeat(74);
 const activeLoops = new Map();
 const cache = new Map();
+let globalEpoch = 0;
 
 function isPureLaughLine(str) {
   return /^ه{3,}[ةه]?$/.test(String(str || "").trim());
@@ -71,6 +71,7 @@ function loadLines(filePath) {
 }
 
 function purgeSessions(keysToMatch = []) {
+  globalEpoch++;
   const matchSet = new Set(keysToMatch.filter(Boolean));
   let cleared = 0;
   for (const [k, ex] of activeLoops.entries()) {
@@ -81,12 +82,14 @@ function purgeSessions(keysToMatch = []) {
       (ex.chatJid && matchSet.has(ex.chatJid));
     if (matches) {
       ex.stopped = true;
+      if (Array.isArray(ex.pendingQueue)) {
+        ex.pendingQueue.length = 0;
+      }
       if (ex.timer) {
         clearTimeout(ex.timer);
         ex.timer = null;
       }
       ex.sinceMention = 0;
-      ex.sinceLongLaugh = 0;
       activeLoops.delete(k);
       cleared++;
     }
@@ -98,15 +101,13 @@ function nextMentionThreshold() {
   return 5 + Math.floor(Math.random() * 4);
 }
 
-function nextLongLaughThreshold() {
-  return 10 + Math.floor(Math.random() * 6);
-}
-
-function createFreshSession(chatKey, rawChatKey, targetJid, actorLabel, filePath, totalLines) {
+function createFreshSession(chatKey, rawChatKey, targetJid, actorLabel, filePath, totalLines, epoch) {
   const startIndex = totalLines > 0 ? Math.floor(Math.random() * totalLines) : 0;
   return {
     sessionId: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+    epoch,
     stopped: false,
+    pendingQueue: [],
     timer: null,
     chatKey,
     chatJid: rawChatKey,
@@ -116,8 +117,6 @@ function createFreshSession(chatKey, rawChatKey, targetJid, actorLabel, filePath
     lineIndex: startIndex,
     sinceMention: 0,
     nextMentionAt: nextMentionThreshold(),
-    sinceLongLaugh: 0,
-    nextLongLaughAt: nextLongLaughThreshold(),
   };
 }
 
@@ -131,23 +130,28 @@ function buildPayload(chatJid, targetJid, actorLabel, roasts, state) {
       return { text: "@" + String(targetJid).split("@")[0], mentions: [targetJid] };
     }
   }
-  state.sinceLongLaugh = (state.sinceLongLaugh || 0) + 1;
-  if (!state.nextLongLaughAt) state.nextLongLaughAt = nextLongLaughThreshold();
-  if (state.sinceLongLaugh >= state.nextLongLaughAt) {
-    state.sinceLongLaugh = 0;
-    state.nextLongLaughAt = nextLongLaughThreshold();
-    return { text: LONG_LAUGH };
-  }
   const idx = (((state.lineIndex || 0) % roasts.length) + roasts.length) % roasts.length;
   state.lineIndex = idx + 1;
   const line = roasts[idx];
   return { text: line.replace(/@user/g, actorLabel).trim() || line };
 }
 
+function flushSessionQueue(sock, rawChatKey, state) {
+  if (!state || state.stopped || state.epoch !== globalEpoch) {
+    if (state?.pendingQueue) state.pendingQueue.length = 0;
+    return;
+  }
+  while (state.pendingQueue.length > 0 && !state.stopped && state.epoch === globalEpoch) {
+    const payload = state.pendingQueue.shift();
+    if (!payload || typeof sock?.sendMessage !== "function") continue;
+    void sock.sendMessage(rawChatKey, payload).catch(() => {});
+  }
+}
+
 export default {
   name: ["كاتش", "نيكو", "ككسمك", "هنيكك", "خلاص"],
   command: ["كاتش", "نيكو", "ككسمك", "هنيكك", "خلاص"],
-  description: "يبدأ من مكان عشوائي في ملف الشتايم ويكمل بالترتيب مع ضحك 74 هـ كل 10-15 ومنشن 5-8 في الجروبات حتى .خلاص",
+  description: "يبدأ من مكان عشوائي في ملف الشتايم ويكمل بالترتيب مع منشن 5-8 في الجروبات حتى .خلاص",
   async run({ sock, from, sender, msg, args, text, cmdName, reply }) {
     const rawCmd = String(cmdName || text || "").trim().replace(/^[.!/#]+/, "");
     const rawText = String(text || cmdName || "").trim();
@@ -173,26 +177,26 @@ export default {
     const actorLabel = resolveTriggerActor(msg, sender);
     purgeSessions([chatKey, rawChatKey]);
 
-    const state = createFreshSession(chatKey, rawChatKey, targetJid, actorLabel, filePath, roasts.length);
+    const currentEpoch = globalEpoch;
+    const state = createFreshSession(chatKey, rawChatKey, targetJid, actorLabel, filePath, roasts.length, currentEpoch);
     activeLoops.set(chatKey, state);
 
     const runBatch = () => {
-      if (state.stopped || activeLoops.get(chatKey)?.sessionId !== state.sessionId) return;
+      if (state.stopped || state.epoch !== globalEpoch || activeLoops.get(chatKey)?.sessionId !== state.sessionId) {
+        state.pendingQueue.length = 0;
+        return;
+      }
       const cur = loadLines(filePath);
       if (!cur.length) {
         purgeSessions([chatKey, rawChatKey]);
         return;
       }
-      if (typeof sock?.sendMessage === "function") {
-        const tasks = [];
-        for (let i = 0; i < BATCH_SIZE; i++) {
-          tasks.push(
-            sock.sendMessage(rawChatKey, buildPayload(rawChatKey, targetJid, actorLabel, cur, state)).catch(() => {})
-          );
-        }
-        void Promise.allSettled(tasks);
+      for (let i = 0; i < BATCH_SIZE; i++) {
+        state.pendingQueue.push(buildPayload(rawChatKey, targetJid, actorLabel, cur, state));
       }
-      if (!state.stopped && activeLoops.get(chatKey)?.sessionId === state.sessionId) {
+      flushSessionQueue(sock, rawChatKey, state);
+
+      if (!state.stopped && state.epoch === globalEpoch && activeLoops.get(chatKey)?.sessionId === state.sessionId) {
         state.timer = setTimeout(runBatch, BATCH_DELAY_MS);
       }
     };

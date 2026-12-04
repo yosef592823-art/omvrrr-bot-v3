@@ -11,9 +11,9 @@ const FILE_CANDIDATES = [
 
 const BATCH_SIZE = 1;
 const BATCH_DELAY_MS = 120;
-const LONG_LAUGH = "ه".repeat(74);
 const activeLoops = new Map();
 const cache = new Map();
+let globalEpoch = 0;
 
 function isPureLaughLine(str) {
   return /^ه{3,}[ةه]?$/.test(String(str || "").trim());
@@ -43,13 +43,13 @@ function resolveTriggerActor(msg, sender) {
   return n || (num ? "+" + num : "مستخدم");
 }
 
-function resolveTargetJid(msg, rawChatKey, args, text) {
+function resolveTargetJid(msg, from, args, text) {
   const ctx = getContextInfo(msg);
   if (ctx.participant) return ctx.participant;
   if (Array.isArray(ctx.mentionedJid) && ctx.mentionedJid.length > 0) return ctx.mentionedJid[0];
   const raw = (args?.[0] || text || "").replace(/[^0-9]/g, "");
   if (raw.length >= 8) return raw + "@s.whatsapp.net";
-  if (rawChatKey && !String(rawChatKey).endsWith("@g.us")) return rawChatKey;
+  if (from && !String(from).endsWith("@g.us")) return from;
   return null;
 }
 
@@ -75,6 +75,7 @@ function loadLines(filePath) {
 }
 
 function purgeSessions(keysToMatch = []) {
+  globalEpoch++;
   const matchSet = new Set(keysToMatch.filter(Boolean));
   let cleared = 0;
   for (const [k, ex] of activeLoops.entries()) {
@@ -82,15 +83,17 @@ function purgeSessions(keysToMatch = []) {
       matchSet.size === 0 ||
       matchSet.has(k) ||
       (ex.chatKey && matchSet.has(ex.chatKey)) ||
-      (ex.rawChatKey && matchSet.has(ex.rawChatKey));
+      (ex.chatJid && matchSet.has(ex.chatJid));
     if (matches) {
       ex.stopped = true;
+      if (Array.isArray(ex.pendingQueue)) {
+        ex.pendingQueue.length = 0;
+      }
       if (ex.timer) {
         clearTimeout(ex.timer);
         ex.timer = null;
       }
       ex.sinceMention = 0;
-      ex.sinceLongLaugh = 0;
       activeLoops.delete(k);
       cleared++;
     }
@@ -102,31 +105,27 @@ function nextMentionThreshold() {
   return 5 + Math.floor(Math.random() * 4);
 }
 
-function nextLongLaughThreshold() {
-  return 10 + Math.floor(Math.random() * 6);
-}
-
-function createFreshSession(chatKey, rawChatKey, targetJid, actorLabel, filePath, totalLines) {
+function createFreshSession(chatKey, rawChatKey, targetJid, actorLabel, filePath, totalLines, epoch) {
   const startIndex = totalLines > 0 ? Math.floor(Math.random() * totalLines) : 0;
   return {
     sessionId: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+    epoch,
     stopped: false,
+    pendingQueue: [],
     timer: null,
     chatKey,
-    rawChatKey,
+    chatJid: rawChatKey,
     targetJid,
     actorLabel,
     filePath,
     lineIndex: startIndex,
     sinceMention: 0,
     nextMentionAt: nextMentionThreshold(),
-    sinceLongLaugh: 0,
-    nextLongLaughAt: nextLongLaughThreshold(),
   };
 }
 
-function buildPayload(rawChatKey, targetJid, actorLabel, lines, state) {
-  if (String(rawChatKey || "").endsWith("@g.us") && targetJid) {
+function buildPayload(chatJid, targetJid, actorLabel, lines, state) {
+  if (String(chatJid || "").endsWith("@g.us") && targetJid) {
     state.sinceMention = (state.sinceMention || 0) + 1;
     if (!state.nextMentionAt) state.nextMentionAt = nextMentionThreshold();
     if (state.sinceMention >= state.nextMentionAt) {
@@ -135,17 +134,22 @@ function buildPayload(rawChatKey, targetJid, actorLabel, lines, state) {
       return { text: "@" + String(targetJid).split("@")[0], mentions: [targetJid] };
     }
   }
-  state.sinceLongLaugh = (state.sinceLongLaugh || 0) + 1;
-  if (!state.nextLongLaughAt) state.nextLongLaughAt = nextLongLaughThreshold();
-  if (state.sinceLongLaugh >= state.nextLongLaughAt) {
-    state.sinceLongLaugh = 0;
-    state.nextLongLaughAt = nextLongLaughThreshold();
-    return { text: LONG_LAUGH };
-  }
   const idx = (((state.lineIndex || 0) % lines.length) + lines.length) % lines.length;
   state.lineIndex = idx + 1;
   const line = lines[idx];
   return { text: line.replace(/@user/g, actorLabel).trim() || line };
+}
+
+function flushSessionQueue(sock, rawChatKey, state) {
+  if (!state || state.stopped || state.epoch !== globalEpoch) {
+    if (state?.pendingQueue) state.pendingQueue.length = 0;
+    return;
+  }
+  while (state.pendingQueue.length > 0 && !state.stopped && state.epoch === globalEpoch) {
+    const payload = state.pendingQueue.shift();
+    if (!payload || typeof sock?.sendMessage !== "function") continue;
+    void sock.sendMessage(rawChatKey, payload).catch(() => {});
+  }
 }
 
 export default {
@@ -167,9 +171,7 @@ export default {
     }
 
     const targetJid = resolveTargetJid(msg, rawChatKey, args, text);
-    if (String(rawChatKey).endsWith("@g.us") && !targetJid) {
-      return await reply("اعمل ريب أو منشن للي عايز تشغّل عليه في الجروب.");
-    }
+    if (!targetJid) return await reply("*اعمل/ي ريب علي اللبوة/المتناكه الي هتتهزق 😜*");[cite: 3]
 
     const filePath = resolveDataFile();
     const lines = loadLines(filePath);
@@ -180,26 +182,26 @@ export default {
     const actorLabel = resolveTriggerActor(msg, sender);
     purgeSessions([chatKey, rawChatKey]);
 
-    const state = createFreshSession(chatKey, rawChatKey, targetJid, actorLabel, filePath, lines.length);
+    const currentEpoch = globalEpoch;
+    const state = createFreshSession(chatKey, rawChatKey, targetJid, actorLabel, filePath, lines.length, currentEpoch);
     activeLoops.set(chatKey, state);
 
     const runBatch = () => {
-      if (state.stopped || activeLoops.get(chatKey)?.sessionId !== state.sessionId) return;
+      if (state.stopped || state.epoch !== globalEpoch || activeLoops.get(chatKey)?.sessionId !== state.sessionId) {
+        state.pendingQueue.length = 0;
+        return;
+      }
       const cur = loadLines(filePath);
       if (!cur.length) {
         purgeSessions([chatKey, rawChatKey]);
         return;
       }
-      if (typeof sock?.sendMessage === "function") {
-        const tasks = [];
-        for (let i = 0; i < BATCH_SIZE; i++) {
-          tasks.push(
-            sock.sendMessage(rawChatKey, buildPayload(rawChatKey, targetJid, actorLabel, cur, state)).catch(() => {})
-          );
-        }
-        void Promise.allSettled(tasks);
+      for (let i = 0; i < BATCH_SIZE; i++) {
+        state.pendingQueue.push(buildPayload(rawChatKey, targetJid, actorLabel, cur, state));
       }
-      if (!state.stopped && activeLoops.get(chatKey)?.sessionId === state.sessionId) {
+      flushSessionQueue(sock, rawChatKey, state);
+
+      if (!state.stopped && state.epoch === globalEpoch && activeLoops.get(chatKey)?.sessionId === state.sessionId) {
         state.timer = setTimeout(runBatch, BATCH_DELAY_MS);
       }
     };
