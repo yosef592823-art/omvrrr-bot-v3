@@ -51,14 +51,29 @@ function getViewOnceMedia(quoted) {
 async function resolveViewOnceBuffer(sock, from, msg, contextInfo, mediaInfo) {
   const quoted = contextInfo?.quotedMessage;
   const msgId = contextInfo?.stanzaId;
+  const participant = contextInfo?.participant || msg.key?.participant;
+
+  console.log("[VO-DBG] start", {
+    from,
+    msgId,
+    participant,
+    type: mediaInfo?.type,
+    hasUrl: Boolean(mediaInfo?.message?.[`${mediaInfo?.type}Message`]?.url),
+    hasDirectPath: Boolean(mediaInfo?.message?.[`${mediaInfo?.type}Message`]?.directPath),
+    hasMediaKey: Boolean(mediaInfo?.message?.[`${mediaInfo?.type}Message`]?.mediaKey),
+    hasRvo: typeof sock?.rvo === "function",
+  });
 
   if (typeof sock?.rvo === "function") {
     try {
       const res = await sock.rvo(quoted);
+      console.log("[VO-DBG] rvo result:", Boolean(res?.buffer), res?.buffer?.length || 0);
       if (res?.buffer && Buffer.isBuffer(res.buffer) && res.buffer.length > 0) {
         return { buffer: res.buffer, type: res.type || mediaInfo.type };
       }
-    } catch {}
+    } catch (e) {
+      console.log("[VO-DBG] rvo error:", e?.message || e);
+    }
   }
 
   try {
@@ -68,7 +83,7 @@ async function resolveViewOnceBuffer(sock, from, msg, contextInfo, mediaInfo) {
           remoteJid: from,
           fromMe: false,
           id: msgId,
-          participant: contextInfo?.participant || msg.key?.participant,
+          participant,
         },
         message: mediaInfo.message,
       },
@@ -76,12 +91,16 @@ async function resolveViewOnceBuffer(sock, from, msg, contextInfo, mediaInfo) {
       {},
       { logger: console, reuploadRequest: sock?.updateMediaMessage }
     );
+    console.log("[VO-DBG] direct download:", Boolean(directBuf), directBuf?.length || 0);
     if (directBuf && Buffer.isBuffer(directBuf) && directBuf.length > 0) {
       return { buffer: directBuf, type: mediaInfo.type };
     }
-  } catch {}
+  } catch (e) {
+    console.log("[VO-DBG] direct download error:", e?.message || e);
+  }
 
   if (!msgId || !proto?.Message?.PeerDataOperationRequestType?.PLACEHOLDER_MESSAGE_RESEND) {
+    console.log("[VO-DBG] skip resend: missing msgId or PLACEHOLDER_MESSAGE_RESEND");
     return null;
   }
 
@@ -106,6 +125,9 @@ async function resolveViewOnceBuffer(sock, from, msg, contextInfo, mediaInfo) {
     const listener = async (updates) => {
       const list = Array.isArray(updates) ? updates : [];
       for (const upd of list) {
+        if (upd?.key?.id === msgId) {
+          console.log("[VO-DBG] messages.update match id:", msgId, "hasMsg:", Boolean(upd?.update?.message));
+        }
         if (upd?.key?.id === msgId && upd?.update?.message) {
           const unwrappedUpd = unwrapMessage(upd.update.message) || upd.update.message;
           const mediaObj =
@@ -118,21 +140,28 @@ async function resolveViewOnceBuffer(sock, from, msg, contextInfo, mediaInfo) {
                 {},
                 { logger: console, reuploadRequest: sock?.updateMediaMessage }
               );
+              console.log("[VO-DBG] resend download:", Boolean(buf), buf?.length || 0);
               if (buf && Buffer.isBuffer(buf) && buf.length > 0) {
                 done({ buffer: buf, type: mediaInfo.type });
                 return;
               }
-            } catch {}
+            } catch (e) {
+              console.log("[VO-DBG] resend download error:", e?.message || e);
+            }
           }
         }
       }
     };
 
-    timer = setTimeout(() => done(null), 10000);
+    timer = setTimeout(() => {
+      console.log("[VO-DBG] resend timeout after 10s for", msgId);
+      done(null);
+    }, 10000);
 
     try {
       sock.ev.on("messages.update", listener);
       const resendType = proto.Message.PeerDataOperationRequestType.PLACEHOLDER_MESSAGE_RESEND;
+      console.log("[VO-DBG] sending PLACEHOLDER_MESSAGE_RESEND for", msgId);
       sock
         .relayMessage(
           from,
@@ -145,7 +174,7 @@ async function resolveViewOnceBuffer(sock, from, msg, contextInfo, mediaInfo) {
                     remoteJid: from,
                     fromMe: false,
                     id: msgId,
-                    participant: contextInfo?.participant || msg.key?.participant,
+                    participant,
                   },
                 },
               ],
@@ -153,8 +182,12 @@ async function resolveViewOnceBuffer(sock, from, msg, contextInfo, mediaInfo) {
           },
           { messageId: `RESEND_${Date.now()}` }
         )
-        .catch(() => done(null));
-    } catch {
+        .catch((e) => {
+          console.log("[VO-DBG] relayMessage error:", e?.message || e);
+          done(null);
+        });
+    } catch (e) {
+      console.log("[VO-DBG] setup resend error:", e?.message || e);
       done(null);
     }
   });
@@ -203,6 +236,11 @@ export default {
         msg.message?.imageMessage?.contextInfo ||
         msg.message?.videoMessage?.contextInfo;
       const quoted = contextInfo?.quotedMessage;
+
+      console.log("[VO-DBG] run trigger", {
+        hasContextInfo: Boolean(contextInfo),
+        quotedKeys: quoted ? Object.keys(quoted) : [],
+      });
 
       if (!quoted) {
         return await reply({ text: "\u274C \u0631\u062F\u0651 \u0639\u0644\u0649 \u0631\u0633\u0627\u0644\u0629 \u0644\u0645\u0634\u0627\u0647\u062F\u0629 \u0645\u0631\u0629 \u0648\u0627\u062D\u062F\u0629." });
