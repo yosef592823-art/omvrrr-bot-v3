@@ -12,6 +12,12 @@ const MEDIA = {
   stickerMessage: { field: "sticker", kind: "sticker", mime: "image/webp", label: "🎴 ملصق" }
 };
 
+function logAD(...args) {
+  try {
+    console.log("[ANTIDELETE]", ...args);
+  } catch (_) {}
+}
+
 function cleanJid(j) {
   return j ? String(j).trim() : "";
 }
@@ -164,8 +170,12 @@ async function dlMedia(sock, id, type, data, srcs = []) {
     try {
       const b = await import("@whiskeysockets/baileys");
       if (data && typeof b.downloadContentFromMessage === "function") {
-        const buf = await toBuf(await b.downloadContentFromMessage(data, meta.kind));
-        if (buf?.length) return buf;
+        try {
+          const buf = await toBuf(await b.downloadContentFromMessage(data, meta.kind));
+          if (buf?.length) return buf;
+        } catch (e) {
+          logAD("downloadContentFromMessage err:", e?.message || e);
+        }
       }
       if (typeof b.downloadMediaMessage === "function") {
         for (const s of srcs) {
@@ -183,17 +193,21 @@ async function dlMedia(sock, id, type, data, srcs = []) {
                 c,
                 "buffer",
                 {},
-                { logger: console, reuploadRequest: sock?.updateMediaMessage }
+                { logger: undefined, reuploadRequest: sock?.updateMediaMessage }
               );
               if (buf?.length) return buf;
-            } catch (_) {}
+            } catch (e) {
+              logAD("downloadMediaMessage attempt err:", e?.message || e);
+            }
           }
         }
       }
-    } catch (_) {}
+    } catch (e) {
+      logAD("dlMedia outer err:", e?.message || e);
+    }
     return null;
   };
-  return await Promise.race([work(), new Promise((r) => setTimeout(() => r(null), 6000))]);
+  return await Promise.race([work(), new Promise((r) => setTimeout(() => r(null), 12000))]);
 }
 
 export async function cacheMediaMessage(msg, sock) {
@@ -214,24 +228,25 @@ export async function cacheMediaMessage(msg, sock) {
       msg?.participant ||
       (!isGroupJid(remoteJid) ? remoteJid : "");
 
+    const existing = findCached(id, remoteJid);
     const rec = {
       id,
       remoteJid,
       fromMe: Boolean(msg?.key?.fromMe),
       participant,
       rawMsg: msg,
-      mediaType: m?.type || null,
-      mediaData: m?.data || null,
-      text,
-      buffer: null,
-      mimetype: m?.data?.mimetype || (m ? MEDIA[m.type].mime : null),
-      caption: m?.data?.caption || "",
-      fileName: m?.data?.fileName || "file"
+      mediaType: m?.type || existing?.mediaType || null,
+      mediaData: m?.data || existing?.mediaData || null,
+      text: text || existing?.text || "",
+      buffer: existing?.buffer || null,
+      mimetype: m?.data?.mimetype || existing?.mimetype || (m ? MEDIA[m.type].mime : null),
+      caption: m?.data?.caption || existing?.caption || "",
+      fileName: m?.data?.fileName || existing?.fileName || "file"
     };
 
     putCache(id, remoteJid, rec);
 
-    if (m?.data) {
+    if (m?.data && !rec.buffer) {
       const buf = await dlMedia(sock || globalThis.__lastSock || null, id, m.type, m.data, [
         msg,
         { key: msg?.key, message: u }
@@ -239,9 +254,14 @@ export async function cacheMediaMessage(msg, sock) {
       if (buf?.length) {
         rec.buffer = buf;
         putCache(id, remoteJid, rec);
+        logAD("cached media buffer:", id, m.type, buf.length, "bytes");
+      } else {
+        logAD("media meta cached without buffer yet:", id, m.type);
       }
     }
-  } catch (_) {}
+  } catch (e) {
+    logAD("cacheMediaMessage err:", e?.message || e);
+  }
 }
 
 function isRevoke(msg) {
@@ -265,7 +285,10 @@ function card(s, dl, chatLabel, body) {
 }
 
 async function sendPrivateOnly(sock, payload) {
-  if (!sock || typeof sock.sendMessage !== "function") return false;
+  if (!sock || typeof sock.sendMessage !== "function") {
+    logAD("sendPrivateOnly: no active sock");
+    return false;
+  }
   const ownNum = num(sock?.user?.id || globalThis.__lastSock?.user?.id);
   const targets = [
     ...new Set(
@@ -282,8 +305,11 @@ async function sendPrivateOnly(sock, payload) {
   for (const j of targets) {
     try {
       await sock.sendMessage(j, payload);
+      logAD("sent to private:", j);
       return true;
-    } catch (_) {}
+    } catch (e) {
+      logAD("sendPrivateOnly failed for", j, ":", e?.message || e);
+    }
   }
   return false;
 }
@@ -294,7 +320,12 @@ export async function onDelete({ sock, deleted, cached, msgStore, botLabel }) {
     const key = pm.key?.id ? pm.key : deleted?.key || {};
     const from = key.remoteJid || deleted?.key?.remoteJid || deleted?.remoteJid || "";
     const targetId = key.id || deleted?.key?.id || "";
-    if (!from || !targetId) return false;
+    if (!from || !targetId) {
+      logAD("onDelete skipped: missing from or targetId", { from, targetId });
+      return false;
+    }
+
+    logAD("onDelete triggered:", { from, targetId });
 
     const active = pickSock(sock, botLabel, from);
     const dk = `${botLabel || num(active?.user?.id) || "all"}:${from}:${targetId}`;
@@ -310,6 +341,7 @@ export async function onDelete({ sock, deleted, cached, msgStore, botLabel }) {
         : null;
 
     const item = findCached(targetId, from);
+    logAD("cache lookup:", { found: Boolean(item), hasBuf: Boolean(item?.buffer), mediaType: item?.mediaType });
 
     const txt =
       getText(item) ||
@@ -340,6 +372,10 @@ export async function onDelete({ sock, deleted, cached, msgStore, botLabel }) {
         storeItem,
         deleted
       ]);
+      if (buf?.length && item) {
+        item.buffer = buf;
+        putCache(targetId, from, item);
+      }
     }
 
     const ownNum = num(active?.user?.id || globalThis.__lastSock?.user?.id);
@@ -404,7 +440,8 @@ export async function onDelete({ sock, deleted, cached, msgStore, botLabel }) {
       mentions
     });
     return true;
-  } catch (_) {
+  } catch (e) {
+    logAD("onDelete fatal err:", e?.message || e);
     return false;
   }
 }
@@ -423,7 +460,9 @@ export async function registerAntifeatures(sock, botLabel) {
         if (isRevoke(msg)) await onDelete({ sock, deleted: msg, botLabel });
         else await cacheMediaMessage(msg, sock);
       }
-    } catch (_) {}
+    } catch (e) {
+      logAD("messages.upsert err:", e?.message || e);
+    }
   });
 
   sock.ev.on("messages.update", async (updates) => {
@@ -439,7 +478,9 @@ export async function registerAntifeatures(sock, botLabel) {
           });
         }
       }
-    } catch (_) {}
+    } catch (e) {
+      logAD("messages.update err:", e?.message || e);
+    }
   });
 
   return true;
