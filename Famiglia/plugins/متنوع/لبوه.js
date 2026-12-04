@@ -10,11 +10,18 @@ const FILE_CANDIDATES = [
 ];
 
 const BATCH_SIZE = 1;
-const BATCH_DELAY_MS = 150;
+const BATCH_DELAY_MS = 200;
 const MAX_PENDING_QUEUE = 2;
-const activeLoops = new Map();
 const cache = new Map();
-let globalEpoch = 0;
+
+const STORE_KEY = "__OMVRRR_ROAST_LOOPS_STORE__";
+if (!globalThis[STORE_KEY]) {
+  globalThis[STORE_KEY] = {
+    activeLoops: new Map(),
+    globalEpoch: 0,
+  };
+}
+const sharedStore = globalThis[STORE_KEY];
 
 function isPureLaughLine(str) {
   return /^ه{3,}[ةه]?$/.test(String(str || "").trim());
@@ -109,9 +116,9 @@ function loadLines(filePath) {
 }
 
 function purgeAllSessions() {
-  globalEpoch++;
+  sharedStore.globalEpoch++;
   let cleared = 0;
-  for (const [, ex] of activeLoops.entries()) {
+  for (const [, ex] of sharedStore.activeLoops.entries()) {
     ex.stopped = true;
     if (Array.isArray(ex.pendingQueue)) {
       ex.pendingQueue.length = 0;
@@ -123,7 +130,7 @@ function purgeAllSessions() {
     ex.sinceMention = 0;
     cleared++;
   }
-  activeLoops.clear();
+  sharedStore.activeLoops.clear();
   return cleared;
 }
 
@@ -167,14 +174,14 @@ function buildPayload(rawChatKey, targetJid, actorLabel, lines, state) {
 }
 
 function flushSessionQueue(sock, rawChatKey, state) {
-  if (!state || state.stopped || state.epoch !== globalEpoch) {
+  if (!state || state.stopped || state.epoch !== sharedStore.globalEpoch) {
     if (state?.pendingQueue) state.pendingQueue.length = 0;
     return;
   }
-  while (state.pendingQueue.length > 0 && !state.stopped && state.epoch === globalEpoch) {
+  while (state.pendingQueue.length > 0 && !state.stopped && state.epoch === sharedStore.globalEpoch) {
     const payload = state.pendingQueue.shift();
     if (!payload || typeof sock?.sendMessage !== "function") continue;
-    if (state.stopped || state.epoch !== globalEpoch) {
+    if (state.stopped || state.epoch !== sharedStore.globalEpoch) {
       state.pendingQueue.length = 0;
       return;
     }
@@ -212,12 +219,16 @@ export default {
     const actorLabel = resolveTriggerActor(msg, sender);
     purgeAllSessions();
 
-    const currentEpoch = globalEpoch;
+    const currentEpoch = sharedStore.globalEpoch;
     const state = createFreshSession(chatKey, rawChatKey, targetJid, actorLabel, lines, currentEpoch);
-    activeLoops.set(chatKey, state);
+    sharedStore.activeLoops.set(chatKey, state);
 
     const runBatch = () => {
-      if (state.stopped || state.epoch !== globalEpoch || activeLoops.get(chatKey)?.sessionId !== state.sessionId) {
+      if (
+        state.stopped ||
+        state.epoch !== sharedStore.globalEpoch ||
+        sharedStore.activeLoops.get(chatKey)?.sessionId !== state.sessionId
+      ) {
         state.pendingQueue.length = 0;
         return;
       }
@@ -232,7 +243,11 @@ export default {
       }
       flushSessionQueue(sock, rawChatKey, state);
 
-      if (!state.stopped && state.epoch === globalEpoch && activeLoops.get(chatKey)?.sessionId === state.sessionId) {
+      if (
+        !state.stopped &&
+        state.epoch === sharedStore.globalEpoch &&
+        sharedStore.activeLoops.get(chatKey)?.sessionId === state.sessionId
+      ) {
         state.timer = setTimeout(runBatch, BATCH_DELAY_MS);
       }
     };

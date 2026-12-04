@@ -15,7 +15,7 @@ const GIRL_CANDIDATES = [
 ];
 
 const BATCH_SIZE = 1;
-const BATCH_DELAY_MS = 150;
+const BATCH_DELAY_MS = 200;
 const MAX_PENDING_QUEUE = 2;
 const cache = new Map();
 
