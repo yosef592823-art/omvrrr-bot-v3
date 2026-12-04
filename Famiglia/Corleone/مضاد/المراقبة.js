@@ -5,7 +5,9 @@ import { log } from "../logger.js";
 // `author`، فنميّزه عن التغيير الحقيقي: نحدّث الذاكرة صامتين بلا إشعار.
 const known = new Map();
 const groupMetaCache = new Map();
+const pendingMerge = new Map();
 const MAX_KNOWN = 500;
+const MERGE_WINDOW_MS = 1500;
 
 const numOf = (jid = "") => String(jid).split("@")[0].split(":")[0];
 const digitsOf = (jid = "") => numOf(jid).replace(/\D/g, "");
@@ -105,22 +107,61 @@ async function groupImage(sock, groupJid) {
   return null;
 }
 
-/** يرسل نص المراقبة مع صورة المجموعة إن توفّرت، وإلا نصاً فقط إلى الشات الخاص بالرقم المرتبط. */
-async function sendMonitor(sock, groupJid, text, mentions) {
-  const destJid = await getTargetJid(sock);
-  if (!destJid) return;
-
-  const groupLabel = await getGroupLabel(sock, groupJid);
-  const fullText = `${text}\n📌 المجموعة: *${groupLabel}*`;
-
-  const image = await groupImage(sock, groupJid);
-  if (image) {
-    try {
-      await sock.sendMessage(destJid, { image, caption: fullText, mentions });
-      return;
-    } catch {}
+async function flushMergedMonitor(groupJid) {
+  const entry = pendingMerge.get(groupJid);
+  if (!entry) return;
+  pendingMerge.delete(groupJid);
+  if (entry.timer) {
+    clearTimeout(entry.timer);
+    entry.timer = null;
   }
-  await sock.sendMessage(destJid, { text: fullText, mentions });
+
+  try {
+    const destJid = await getTargetJid(entry.sock);
+    if (!destJid) {
+      log.warn(`[المراقبة] تعذر تحديد destJid للإرسال في ${groupJid}`);
+      return;
+    }
+
+    const groupLabel = await getGroupLabel(entry.sock, groupJid);
+    const mergedBody = entry.sections.join("\n\n");
+    const fullText = `👁️ *مراقبة المجموعة*\n${mergedBody}\n📌 المجموعة: *${groupLabel}*`;
+    const mentions = [...new Set(entry.mentions.filter(Boolean))];
+
+    const image = await groupImage(entry.sock, groupJid);
+    if (image) {
+      try {
+        await entry.sock.sendMessage(destJid, { image, caption: fullText, mentions });
+        return;
+      } catch {}
+    }
+    await entry.sock.sendMessage(destJid, { text: fullText, mentions });
+  } catch (err) {
+    log.warn(`[المراقبة] فشل إرسال المراقبة لـ ${groupJid}: ${err?.message || err}`);
+  }
+}
+
+/** يدمج إشعارات نفس المجموعة خلال نافذة قصيرة ويرسلها إلى الشات الخاص بالرقم المرتبط. */
+function queueMonitor(sock, groupJid, sectionText, mentions = []) {
+  let entry = pendingMerge.get(groupJid);
+  if (!entry) {
+    entry = {
+      sock,
+      sections: [],
+      mentions: [],
+      timer: null,
+    };
+    pendingMerge.set(groupJid, entry);
+  }
+  entry.sock = sock;
+  if (sectionText) entry.sections.push(sectionText);
+  if (Array.isArray(mentions)) {
+    entry.mentions.push(...mentions.filter(Boolean));
+  }
+  if (entry.timer) clearTimeout(entry.timer);
+  entry.timer = setTimeout(() => {
+    void flushMergedMonitor(groupJid);
+  }, MERGE_WINDOW_MS);
 }
 
 function jidOf(p) {
@@ -164,10 +205,10 @@ export default {
 
     const resolvedAuthor = (await resolveParticipantJid(sock, groupJid, update.author)) || update.author;
 
-    await sendMonitor(
+    queueMonitor(
       sock,
       groupJid,
-      `👁️ *مراقبة المجموعة*\n👤 بواسطة: @${numOf(resolvedAuthor)}\n\n${lines.join("\n")}`,
+      `👤 بواسطة: @${numOf(resolvedAuthor)}\n${lines.join("\n")}`,
       [resolvedAuthor],
     );
     log.info(`[${botLabel}] المراقبة: تغيير في ${groupJid}`);
@@ -184,10 +225,10 @@ export default {
     const resolvedActor = actor ? (await resolveParticipantJid(sock, groupJid, actor)) || actor : null;
 
     const who = list.map((j) => `@${numOf(j)}`).join("، ");
-    await sendMonitor(
+    queueMonitor(
       sock,
       groupJid,
-      `👁️ *مراقبة المجموعة*\n⬆️ *ترقية إلى مشرف*\n👤 الأعضاء: ${who}${resolvedActor ? `\n🛡️ بواسطة: @${numOf(resolvedActor)}` : ""}`,
+      `⬆️ *ترقية إلى مشرف*\n👤 الأعضاء: ${who}${resolvedActor ? `\n🛡️ بواسطة: @${numOf(resolvedActor)}` : ""}`,
       resolvedActor ? [...list, resolvedActor] : list,
     );
     log.info(`[${botLabel}] المراقبة: ترقية في ${groupJid}`);
@@ -204,10 +245,10 @@ export default {
     const resolvedActor = actor ? (await resolveParticipantJid(sock, groupJid, actor)) || actor : null;
 
     const who = list.map((j) => `@${numOf(j)}`).join("، ");
-    await sendMonitor(
+    queueMonitor(
       sock,
       groupJid,
-      `👁️ *مراقبة المجموعة*\n⬇️ *خفض من الإشراف*\n👤 الأعضاء: ${who}${resolvedActor ? `\n🛡️ بواسطة: @${numOf(resolvedActor)}` : ""}`,
+      `⬇️ *خفض من الإشراف*\n👤 الأعضاء: ${who}${resolvedActor ? `\n🛡️ بواسطة: @${numOf(resolvedActor)}` : ""}`,
       resolvedActor ? [...list, resolvedActor] : list,
     );
     log.info(`[${botLabel}] المراقبة: خفض في ${groupJid}`);
