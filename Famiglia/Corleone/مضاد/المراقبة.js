@@ -4,9 +4,11 @@ import { log } from "../logger.js";
 // الجرد الجماعي (groupFetchAllParticipating) يبثّ بيانات المجموعة كاملة بلا
 // `author`، فنميّزه عن التغيير الحقيقي: نحدّث الذاكرة صامتين بلا إشعار.
 const known = new Map();
+const groupMetaCache = new Map();
 const MAX_KNOWN = 500;
 
 const numOf = (jid = "") => String(jid).split("@")[0].split(":")[0];
+const digitsOf = (jid = "") => numOf(jid).replace(/\D/g, "");
 
 async function getTargetJid(sock) {
   const rawId = String(sock?.user?.id || "").trim();
@@ -51,6 +53,34 @@ async function getGroupLabel(sock, groupJid) {
     if (meta?.subject) return meta.subject;
   } catch {}
   return groupJid;
+}
+
+async function resolveParticipantJid(sock, groupJid, rawJid) {
+  if (!rawJid) return null;
+  if (!groupJid || typeof sock?.groupMetadata !== "function") return rawJid;
+  try {
+    const now = Date.now();
+    let meta = groupMetaCache.get(groupJid);
+    if (!meta || now - meta.ts > 60000) {
+      const fetched = await sock.groupMetadata(groupJid);
+      if (fetched?.participants) {
+        meta = { ts: now, participants: fetched.participants };
+        groupMetaCache.set(groupJid, meta);
+      }
+    }
+    const participants = meta?.participants || [];
+    const targetDigits = digitsOf(rawJid);
+    for (const p of participants) {
+      const ids = [p?.id, p?.lid, p?.jid].filter(Boolean);
+      if (ids.includes(rawJid)) {
+        return p.id || p.lid || rawJid;
+      }
+      if (targetDigits && ids.some((id) => digitsOf(id) === targetDigits)) {
+        return p.id || p.lid || rawJid;
+      }
+    }
+  } catch {}
+  return rawJid;
 }
 
 /** يجلب صورة المجموعة المراقَبة، ويعود إلى صور البوت عند تعذّرها. */
@@ -132,45 +162,55 @@ export default {
 
     if (!lines.length) return false;
 
+    const resolvedAuthor = (await resolveParticipantJid(sock, groupJid, update.author)) || update.author;
+
     await sendMonitor(
       sock,
       groupJid,
-      `👁️ *مراقبة المجموعة*\n👤 بواسطة: @${numOf(update.author)}\n\n${lines.join("\n")}`,
-      [update.author],
+      `👁️ *مراقبة المجموعة*\n👤 بواسطة: @${numOf(resolvedAuthor)}\n\n${lines.join("\n")}`,
+      [resolvedAuthor],
     );
     log.info(`[${botLabel}] المراقبة: تغيير في ${groupJid}`);
     return true;
   },
 
   async onPromote({ sock, groupJid, participants, actor, botLabel }) {
-    const list = [...new Set((participants || []).map(jidOf).filter(Boolean))];
-    if (!list.length) return false;
+    const rawList = [...new Set((participants || []).map(jidOf).filter(Boolean))];
+    if (!rawList.length) return false;
+
+    const list = await Promise.all(
+      rawList.map(async (j) => (await resolveParticipantJid(sock, groupJid, j)) || j),
+    );
+    const resolvedActor = actor ? (await resolveParticipantJid(sock, groupJid, actor)) || actor : null;
 
     const who = list.map((j) => `@${numOf(j)}`).join("، ");
     await sendMonitor(
       sock,
       groupJid,
-      `👁️ *مراقبة المجموعة*\n⬆️ *ترقية إلى مشرف*\n👤 الأعضاء: ${who}${actor ? `\n🛡️ بواسطة: @${numOf(actor)}` : ""}`,
-      actor ? [...list, actor] : list,
+      `👁️ *مراقبة المجموعة*\n⬆️ *ترقية إلى مشرف*\n👤 الأعضاء: ${who}${resolvedActor ? `\n🛡️ بواسطة: @${numOf(resolvedActor)}` : ""}`,
+      resolvedActor ? [...list, resolvedActor] : list,
     );
     log.info(`[${botLabel}] المراقبة: ترقية في ${groupJid}`);
     return true;
   },
 
   async onDemote({ sock, groupJid, participants, actor, botLabel }) {
-    const list = [...new Set((participants || []).map(jidOf).filter(Boolean))];
-    if (!list.length) return false;
+    const rawList = [...new Set((participants || []).map(jidOf).filter(Boolean))];
+    if (!rawList.length) return false;
+
+    const list = await Promise.all(
+      rawList.map(async (j) => (await resolveParticipantJid(sock, groupJid, j)) || j),
+    );
+    const resolvedActor = actor ? (await resolveParticipantJid(sock, groupJid, actor)) || actor : null;
 
     const who = list.map((j) => `@${numOf(j)}`).join("، ");
     await sendMonitor(
       sock,
       groupJid,
-      `👁️ *مراقبة المجموعة*\n⬇️ *خفض من الإشراف*\n👤 الأعضاء: ${who}${actor ? `\n🛡️ بواسطة: @${numOf(actor)}` : ""}`,
-      actor ? [...list, actor] : list,
+      `👁️ *مراقبة المجموعة*\n⬇️ *خفض من الإشراف*\n👤 الأعضاء: ${who}${resolvedActor ? `\n🛡️ بواسطة: @${numOf(resolvedActor)}` : ""}`,
+      resolvedActor ? [...list, resolvedActor] : list,
     );
     log.info(`[${botLabel}] المراقبة: خفض في ${groupJid}`);
     return true;
   },
 };
-
-
