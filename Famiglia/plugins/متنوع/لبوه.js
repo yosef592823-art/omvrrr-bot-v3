@@ -1,36 +1,202 @@
 import fs from "fs";
 import path from "path";
+import { fileURLToPath } from "url";
 
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const FILE_CANDIDATES = [
+  path.resolve(__dirname, "../../Corleone/data/كيب بنات.txt"),
   path.join(process.cwd(), "Famiglia", "Corleone", "data", "كيب بنات.txt"),
   path.join(process.cwd(), "Corleone", "data", "كيب بنات.txt"),
 ];
 
-function loadLines() {
+const BATCH_SIZE = 1;
+const BATCH_DELAY_MS = 90;
+const LONG_LAUGH = "ه".repeat(74);
+const activeLoops = new Map();
+const cache = new Map();
+
+function isPureLaughLine(str) {
+  return /^ه{3,}[ةه]?$/.test(String(str || "").trim());
+}
+
+function getContextInfo(msg) {
+  return (
+    msg?.message?.extendedTextMessage?.contextInfo ||
+    msg?.message?.imageMessage?.contextInfo ||
+    msg?.message?.videoMessage?.contextInfo ||
+    msg?.message?.audioMessage?.contextInfo ||
+    msg?.message?.documentMessage?.contextInfo ||
+    msg?.message?.stickerMessage?.contextInfo ||
+    {}
+  );
+}
+
+function extractNumber(v) {
+  const d = String(v || "").split("@")[0].replace(/[^0-9]/g, "");
+  return d.length >= 6 ? d : null;
+}
+
+function resolveTriggerActor(msg, sender) {
+  const j = msg?.key?.participant || (msg?.key?.fromMe ? null : msg?.key?.remoteJid) || sender || null;
+  const n = String(msg?.pushName || "").trim();
+  const num = extractNumber(j);
+  return n || (num ? "+" + num : "مستخدم");
+}
+
+function resolveTargetJid(msg, rawChatKey, args, text) {
+  const ctx = getContextInfo(msg);
+  if (ctx.participant) return ctx.participant;
+  if (Array.isArray(ctx.mentionedJid) && ctx.mentionedJid.length > 0) return ctx.mentionedJid[0];
+  const raw = (args?.[0] || text || "").replace(/[^0-9]/g, "");
+  if (raw.length >= 8) return raw + "@s.whatsapp.net";
+  if (rawChatKey && !String(rawChatKey).endsWith("@g.us")) return rawChatKey;
+  return null;
+}
+
+function resolveDataFile() {
   for (const f of FILE_CANDIDATES) {
-    if (fs.existsSync(f)) {
-      return fs
-        .readFileSync(f, "utf8")
-        .split(/\r?\n/)
-        .map((line) => line.trim())
-        .filter(Boolean);
+    if (fs.existsSync(f)) return f;
+  }
+  return FILE_CANDIDATES[0];
+}
+
+function loadLines(filePath) {
+  if (!fs.existsSync(filePath)) return [];
+  const st = fs.statSync(filePath);
+  const hit = cache.get(filePath);
+  if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) return hit.lines;
+  const parsed = fs
+    .readFileSync(filePath, "utf8")
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l && !isPureLaughLine(l));
+  cache.set(filePath, { mtimeMs: st.mtimeMs, size: st.size, lines: parsed });
+  return parsed;
+}
+
+function purgeSessions(chatKey) {
+  let cleared = 0;
+  for (const [k, ex] of activeLoops.entries()) {
+    if (!chatKey || k === chatKey || ex.chatKey === chatKey) {
+      ex.stopped = true;
+      if (ex.timer) {
+        clearTimeout(ex.timer);
+        ex.timer = null;
+      }
+      ex.sinceMention = 0;
+      ex.sinceLongLaugh = 0;
+      activeLoops.delete(k);
+      cleared++;
     }
   }
-  return [];
+  return cleared;
+}
+
+function nextMentionThreshold() {
+  return 5 + Math.floor(Math.random() * 4);
+}
+
+function nextLongLaughThreshold() {
+  return 10 + Math.floor(Math.random() * 6);
+}
+
+function createFreshSession(chatKey, rawChatKey, targetJid, actorLabel, filePath, totalLines) {
+  const startIndex = totalLines > 0 ? Math.floor(Math.random() * totalLines) : 0;
+  return {
+    sessionId: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+    stopped: false,
+    timer: null,
+    chatKey,
+    rawChatKey,
+    targetJid,
+    actorLabel,
+    filePath,
+    lineIndex: startIndex,
+    sinceMention: 0,
+    nextMentionAt: nextMentionThreshold(),
+    sinceLongLaugh: 0,
+    nextLongLaughAt: nextLongLaughThreshold(),
+  };
+}
+
+function buildPayload(rawChatKey, targetJid, actorLabel, lines, state) {
+  if (String(rawChatKey || "").endsWith("@g.us") && targetJid) {
+    state.sinceMention = (state.sinceMention || 0) + 1;
+    if (!state.nextMentionAt) state.nextMentionAt = nextMentionThreshold();
+    if (state.sinceMention >= state.nextMentionAt) {
+      state.sinceMention = 0;
+      state.nextMentionAt = nextMentionThreshold();
+      return { text: "@" + String(targetJid).split("@")[0], mentions: [targetJid] };
+    }
+  }
+  state.sinceLongLaugh = (state.sinceLongLaugh || 0) + 1;
+  if (!state.nextLongLaughAt) state.nextLongLaughAt = nextLongLaughThreshold();
+  if (state.sinceLongLaugh >= state.nextLongLaughAt) {
+    state.sinceLongLaugh = 0;
+    state.nextLongLaughAt = nextLongLaughThreshold();
+    return { text: LONG_LAUGH };
+  }
+  const idx = (((state.lineIndex || 0) % lines.length) + lines.length) % lines.length;
+  state.lineIndex = idx + 1;
+  const line = lines[idx];
+  return { text: line.replace(/@user/g, actorLabel).trim() || line };
 }
 
 export default {
-  name: ["لبوه"],
-  description: "إرسال سطر عشوائي من ملف كيب بنات.txt",
-  category: "تحفيل",
-  ownerOnly: false,
-  groupOnly: false,
-  async run({ reply }) {
-    const lines = loadLines();
-    if (!lines.length) {
-      return await reply({ text: "لم يتم العثور على أسطر داخل ملف كيب بنات.txt" });
+  name: ["لبوه", "خلاص"],
+  command: ["لبوه", "خلاص"],
+  description: "تشغيل تلقائي لأسطر كيب بنات.txt في الخاص والجروب حتى أمر خلاص",
+  async run({ sock, from, sender, msg, args, text, cmdName, reply }) {
+    const rawCmd = String(cmdName || text || "").trim().replace(/^[.!/#]+/, "");
+    const rawChatKey = from || msg?.key?.remoteJid;
+    if (!rawChatKey) return;
+
+    const sockTag = String(sock?.user?.id || sock?.__num || "sock").split(":")[0].split("@")[0];
+    const chatKey = `${sockTag}:${rawChatKey}`;
+
+    if (rawCmd === "خلاص" || rawCmd.endsWith("خلاص")) {
+      purgeSessions(chatKey);
+      return;
     }
-    const pick = lines[Math.floor(Math.random() * lines.length)];
-    await reply({ text: pick });
+
+    const targetJid = resolveTargetJid(msg, rawChatKey, args, text);
+    if (String(rawChatKey).endsWith("@g.us") && !targetJid) {
+      return await reply("اعمل ريب أو منشن للي عايز تشغّل عليه في الجروب.");
+    }
+
+    const filePath = resolveDataFile();
+    const lines = loadLines(filePath);
+    if (!lines.length) {
+      return await reply("ملف كيب بنات.txt فارغ أو غير موجود.");
+    }
+
+    const actorLabel = resolveTriggerActor(msg, sender);
+    purgeSessions(chatKey);
+
+    const state = createFreshSession(chatKey, rawChatKey, targetJid, actorLabel, filePath, lines.length);
+    activeLoops.set(chatKey, state);
+
+    const runBatch = () => {
+      if (state.stopped || activeLoops.get(chatKey)?.sessionId !== state.sessionId) return;
+      const cur = loadLines(filePath);
+      if (!cur.length) {
+        purgeSessions(chatKey);
+        return;
+      }
+      if (typeof sock?.sendMessage === "function") {
+        const tasks = [];
+        for (let i = 0; i < BATCH_SIZE; i++) {
+          tasks.push(
+            sock.sendMessage(rawChatKey, buildPayload(rawChatKey, targetJid, actorLabel, cur, state)).catch(() => {})
+          );
+        }
+        void Promise.allSettled(tasks);
+      }
+      if (!state.stopped && activeLoops.get(chatKey)?.sessionId === state.sessionId) {
+        state.timer = setTimeout(runBatch, BATCH_DELAY_MS);
+      }
+    };
+
+    state.timer = setTimeout(runBatch, 0);
   },
 };
