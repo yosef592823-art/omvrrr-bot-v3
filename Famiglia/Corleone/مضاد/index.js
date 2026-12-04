@@ -4,11 +4,11 @@ const SEEN = globalThis.__antideleteSeen || (globalThis.__antideleteSeen = new M
 const SOCKS = globalThis.__antideleteSocks || (globalThis.__antideleteSocks = new Map());
 const HOOKED = globalThis.__antideleteHooked || (globalThis.__antideleteHooked = new WeakSet());
 const MEDIA = {
-  imageMessage: { field: "image", kind: "image", mime: "image/jpeg", label: "ØµÙˆØ±Ø©" },
-  videoMessage: { field: "video", kind: "video", mime: "video/mp4", label: "ÙÙŠØ¯ÙŠÙˆ" },
-  audioMessage: { field: "audio", kind: "audio", mime: "audio/ogg; codecs=opus", label: "ØµÙˆØª" },
-  documentMessage: { field: "document", kind: "document", mime: "application/octet-stream", label: "Ù…Ù„Ù" },
-  stickerMessage: { field: "sticker", kind: "sticker", mime: "image/webp", label: "Ù…Ù„ØµÙ‚" }
+  imageMessage: { field: "image", kind: "image", mime: "image/jpeg", label: "\u{1F5BC}\uFE0F \u0635\u0648\u0631\u0629" },
+  videoMessage: { field: "video", kind: "video", mime: "video/mp4", label: "\u{1F3A5} \u0641\u064A\u062F\u064A\u0648" },
+  audioMessage: { field: "audio", kind: "audio", mime: "audio/ogg; codecs=opus", label: "\u{1F3B5} \u0635\u0648\u062A" },
+  documentMessage: { field: "document", kind: "document", mime: "application/octet-stream", label: "\u{1F4C4} \u0645\u0644\u0641" },
+  stickerMessage: { field: "sticker", kind: "sticker", mime: "image/webp", label: "\u{1F3B4} \u0645\u0644\u0635\u0642" }
 };
 function num(j) { return j ? String(j).split("@")[0].split(":")[0].replace(/[^0-9]/g, "") : ""; }
 function regSock(sock, label) {
@@ -140,7 +140,16 @@ function isRevoke(msg) {
   return pm.type === 0 || pm.type === "REVOKE" || pm.type === "MESSAGE_DELETE" || Boolean(pm.key?.id);
 }
 function card(s, dl, chatLabel, body) {
-  return ["ðŸ¤¦ðŸ»â€â™‚ï¸ Sender : @" + s, "ðŸ’¨ Delete By : @" + dl, chatLabel ? "ðŸ’¬ Chat : " + chatLabel : "", "â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€", body, "â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€", "Powered by omvrrr"].filter(Boolean).join("\n");
+  const line = "\u2500".repeat(15);
+  return [
+    "\u{1F926}\u{1F3FB}\u200D\u2642\uFE0F Sender : @" + s,
+    "\u{1F4A8} Delete By : @" + dl,
+    chatLabel ? "\u{1F4AC} Chat : " + chatLabel : "",
+    line,
+    body,
+    line,
+    "Powered by omvrrr"
+  ].filter(Boolean).join("\n");
 }
 async function sendPrivateOnly(sock, from, payload) {
   if (!sock || typeof sock.sendMessage !== "function") return false;
@@ -175,7 +184,7 @@ export async function onDelete({ sock, deleted, cached, msgStore, botLabel }) {
     const ownNum = num(active?.user?.id || globalThis.__lastSock?.user?.id);
     const rawSender = item?.participant || cached?.participant || key.participant || (item?.fromMe || deleted?.key?.fromMe ? ownNum : from);
     const rawDeleter = deleted?.key?.participant || deleted?.participant || key.participant || (deleted?.key?.fromMe ? ownNum : from);
-    const sNum = num(rawSender) || ownNum || "Ù…Ø¬Ù‡ÙˆÙ„";
+    const sNum = num(rawSender) || ownNum || "\u0645\u062C\u0647\u0648\u0644";
     const dNum = num(rawDeleter) || sNum;
     const chatLabel = from.endsWith("@g.us") ? "Group" : (num(from) ? "@" + num(from) : "Private");
     const mentions = [...new Set([rawSender, rawDeleter, ownNum ? ownNum + "@s.whatsapp.net" : ""].filter((j) => j && String(j).includes("@")))];
@@ -229,4 +238,4 @@ export async function runAllUsersAntifeatures(sock, msg) {
   return true;
 }
 export const antifeatureModules = {};
-export default { name: "Ù…Ø¶Ø§Ø¯-Ø­Ø°Ù", flag: "antidelete", onDelete, cacheMediaMessage, registerAntifeatures, runAntifeatures, runAllUsersAntifeatures, antifeatureModules };
+export default { name: "\u0645\u0636\u0627\u062F-\u062D\u0630\u0641", flag: "antidelete", onDelete, cacheMediaMessage, registerAntifeatures, runAntifeatures, runAllUsersAntifeatures, antifeatureModules };
