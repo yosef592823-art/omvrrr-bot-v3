@@ -83,7 +83,8 @@ function purgeSessions(keysToMatch = []) {
       matchSet.size === 0 ||
       matchSet.has(k) ||
       (ex.chatKey && matchSet.has(ex.chatKey)) ||
-      (ex.chatJid && matchSet.has(ex.chatJid));
+      (ex.chatJid && matchSet.has(ex.chatJid)) ||
+      Array.from(matchSet).some((m) => String(k).endsWith(":" + m) || String(ex.chatKey || "").endsWith(":" + m));
     if (matches) {
       ex.stopped = true;
       if (Array.isArray(ex.pendingQueue)) {
@@ -148,6 +149,10 @@ function flushSessionQueue(sock, rawChatKey, state) {
   while (state.pendingQueue.length > 0 && !state.stopped && state.epoch === globalEpoch) {
     const payload = state.pendingQueue.shift();
     if (!payload || typeof sock?.sendMessage !== "function") continue;
+    if (state.stopped || state.epoch !== globalEpoch) {
+      state.pendingQueue.length = 0;
+      return;
+    }
     void sock.sendMessage(rawChatKey, payload).catch(() => {});
   }
 }
