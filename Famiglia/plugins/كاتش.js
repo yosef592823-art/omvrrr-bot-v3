@@ -3,8 +3,16 @@ import path from "path";
 import { fileURLToPath } from "url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const MALE_FILE = path.resolve(__dirname, "../../Corleone/data/ta7fel.txt");
-const GIRL_FILE = path.resolve(__dirname, "../../Corleone/data/ta7fel_girl.txt");
+const MALE_CANDIDATES = [
+  path.resolve(__dirname, "../../Corleone/data/ta7fel.txt"),
+  path.join(process.cwd(), "Famiglia", "Corleone", "data", "ta7fel.txt"),
+  path.join(process.cwd(), "Corleone", "data", "ta7fel.txt"),
+];
+const GIRL_CANDIDATES = [
+  path.resolve(__dirname, "../../Corleone/data/ta7fel_girl.txt"),
+  path.join(process.cwd(), "Famiglia", "Corleone", "data", "ta7fel_girl.txt"),
+  path.join(process.cwd(), "Corleone", "data", "ta7fel_girl.txt"),
+];
 
 const BATCH_SIZE = 1;
 const BATCH_DELAY_MS = 120;
@@ -60,6 +68,13 @@ function isGirlCmd(cmdName, text) {
   return c.startsWith("ككسمك") || c.startsWith("هنيكك") || t.startsWith("ككسمك") || t.startsWith("هنيكك");
 }
 
+function resolveDataFile(candidates) {
+  for (const f of candidates) {
+    if (fs.existsSync(f)) return f;
+  }
+  return candidates[0];
+}
+
 function loadLines(filePath) {
   if (!fs.existsSync(filePath)) return [];
   const st = fs.statSync(filePath);
@@ -87,6 +102,7 @@ function purgeSessions(keysToMatch = []) {
       Array.from(matchSet).some((m) => String(k).endsWith(":" + m) || String(ex.chatKey || "").endsWith(":" + m));
     if (matches) {
       ex.stopped = true;
+      ex.sending = false;
       if (Array.isArray(ex.pendingQueue)) {
         ex.pendingQueue.length = 0;
       }
@@ -112,6 +128,7 @@ function createFreshSession(chatKey, rawChatKey, targetJid, actorLabel, roasts, 
     sessionId: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
     epoch,
     stopped: false,
+    sending: false,
     pendingQueue: [],
     timer: null,
     chatKey,
@@ -141,19 +158,26 @@ function buildPayload(chatJid, targetJid, actorLabel, roasts, state) {
   return { text: line.replace(/@user/g, actorLabel).trim() || line };
 }
 
-function flushSessionQueue(sock, rawChatKey, state) {
-  if (!state || state.stopped || state.epoch !== globalEpoch) {
-    if (state?.pendingQueue) state.pendingQueue.length = 0;
+async function flushSessionQueue(sock, rawChatKey, state) {
+  if (!state || state.stopped || state.epoch !== globalEpoch || state.sending) {
+    if (state?.stopped || state?.epoch !== globalEpoch) {
+      if (state?.pendingQueue) state.pendingQueue.length = 0;
+    }
     return;
   }
-  while (state.pendingQueue.length > 0 && !state.stopped && state.epoch === globalEpoch) {
-    const payload = state.pendingQueue.shift();
-    if (!payload || typeof sock?.sendMessage !== "function") continue;
-    if (state.stopped || state.epoch !== globalEpoch) {
-      state.pendingQueue.length = 0;
-      return;
+  state.sending = true;
+  try {
+    while (state.pendingQueue.length > 0 && !state.stopped && state.epoch === globalEpoch) {
+      const payload = state.pendingQueue.shift();
+      if (!payload || typeof sock?.sendMessage !== "function") continue;
+      if (state.stopped || state.epoch !== globalEpoch) {
+        state.pendingQueue.length = 0;
+        return;
+      }
+      await sock.sendMessage(rawChatKey, payload).catch(() => {});
     }
-    void sock.sendMessage(rawChatKey, payload).catch(() => {});
+  } finally {
+    state.sending = false;
   }
 }
 
@@ -179,7 +203,9 @@ export default {
     if (!targetJid) return await reply("*اعمل/ي ريب علي اللبوة/المتناكه الي هتتهزق 😜*");
 
     const girl = isGirlCmd(cmdName, text);
-    const filePath = girl && fs.existsSync(GIRL_FILE) ? GIRL_FILE : MALE_FILE;
+    const girlFile = resolveDataFile(GIRL_CANDIDATES);
+    const maleFile = resolveDataFile(MALE_CANDIDATES);
+    const filePath = girl && fs.existsSync(girlFile) ? girlFile : maleFile;
     const roasts = loadLines(filePath);
     if (!roasts.length) return await reply("⚠️ ملف الشتايم فارغ، أضف سطور بداخله أولاً.");
 
@@ -190,7 +216,7 @@ export default {
     const state = createFreshSession(chatKey, rawChatKey, targetJid, actorLabel, roasts, currentEpoch);
     activeLoops.set(chatKey, state);
 
-    const runBatch = () => {
+    const runBatch = async () => {
       if (state.stopped || state.epoch !== globalEpoch || activeLoops.get(chatKey)?.sessionId !== state.sessionId) {
         state.pendingQueue.length = 0;
         return;
@@ -202,7 +228,7 @@ export default {
       for (let i = 0; i < BATCH_SIZE; i++) {
         state.pendingQueue.push(buildPayload(rawChatKey, targetJid, actorLabel, state.roasts, state));
       }
-      flushSessionQueue(sock, rawChatKey, state);
+      await flushSessionQueue(sock, rawChatKey, state);
 
       if (!state.stopped && state.epoch === globalEpoch && activeLoops.get(chatKey)?.sessionId === state.sessionId) {
         state.timer = setTimeout(runBatch, BATCH_DELAY_MS);
