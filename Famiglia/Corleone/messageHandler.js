@@ -1,4 +1,4 @@
-﻿import config from "./settings.js";
+import config from "./settings.js";
 import { log } from "./logger.js";
 import { getPlugins, loadPlugins } from "./pluginLoader.js";
 import { db } from "../database/db.js";
@@ -9,8 +9,18 @@ import { claimOnce, getLiveSock } from "./subbotManager.js";
 import { extractButtonId } from "./buttons.js";
 import { autoForwardViewOnce } from "../plugins/مجموعات/فضح.js";
 
-const GROUP_TTL = 10 * 60 * 1000;
+const GROUP_TTL = 5 * 60 * 1000;
+const MAX_GROUP_CACHE = 100;
+const MAX_LOCK_MAP = 500;
 const groupCache = new Map();
+
+function setGroupCacheEntry(jid, value) {
+  if (groupCache.has(jid)) groupCache.delete(jid);
+  groupCache.set(jid, value);
+  while (groupCache.size > MAX_GROUP_CACHE) {
+    groupCache.delete(groupCache.keys().next().value);
+  }
+}
 
 export function clearGroupCache(jid = "") {
   if (jid) {
@@ -138,7 +148,7 @@ export function registerGroupCacheEvents(sock) {
       if (!u?.id) continue;
       const existing = groupCache.get(u.id);
       if (existing) {
-        groupCache.set(u.id, { ...existing, ...u, _ts: Date.now() });
+        setGroupCacheEntry(u.id, { ...existing, ...u, _ts: Date.now() });
       }
     }
   });
@@ -147,7 +157,7 @@ export function registerGroupCacheEvents(sock) {
     if (!id || typeof sock.groupMetadata !== "function") return;
     try {
       const meta = await sock.groupMetadata(id);
-      if (meta) groupCache.set(id, { ...meta, _ts: Date.now() });
+      if (meta) setGroupCacheEntry(id, { ...meta, _ts: Date.now() });
     } catch {}
   });
 }
@@ -160,7 +170,7 @@ async function getGroupMetadataCached(sock, jid) {
   if (typeof sock.groupMetadata !== "function") return null;
   try {
     const meta = await sock.groupMetadata(jid);
-    if (meta) groupCache.set(jid, { ...meta, _ts: Date.now() });
+    if (meta) setGroupCacheEntry(jid, { ...meta, _ts: Date.now() });
     return meta;
   } catch {
     return cached || null;
@@ -196,7 +206,12 @@ export async function handleMessage(sock, msg, botLabel = "MAIN") {
   const __msgLockKey = `${__chatJid}:${String(msg?.key?.id || "")}`;
   if (msg?.key?.id) {
     const __now = Date.now();
-    for (const [__k, __ts] of __lockMap.entries()) { if (__now - __ts > 120000) __lockMap.delete(__k); }
+    for (const [__k, __ts] of __lockMap.entries()) {
+      if (__now - __ts > 60000) __lockMap.delete(__k);
+    }
+    while (__lockMap.size >= MAX_LOCK_MAP) {
+      __lockMap.delete(__lockMap.keys().next().value);
+    }
     if (__lockMap.has(__msgLockKey)) return;
     __lockMap.set(__msgLockKey, __now);
   }
