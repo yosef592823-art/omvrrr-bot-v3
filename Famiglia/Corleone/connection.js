@@ -20,6 +20,7 @@ import config from "./settings.js";
 import { handleMessage, registerGroupCacheEvents } from "./messageHandler.js";
 import { registerAntifeatures } from "./مضاد/index.js";
 import { initButtons } from "./buttons.js";
+import { attachViewOnceSocket } from "./viewonce_cache.js";
 
 const PAIRING_DELAY_MS = 2500;
 const CONNECTION_TIMEOUT_MS = 35_000;
@@ -582,6 +583,7 @@ export async function createConnection({
   registerGroupCacheEvents(sock);
   registerAntifeatures(sock, botLabel);
   initButtons(sock);
+  attachViewOnceSocket(sock);
   makeSendResilient(sock);
 
   sock.ev.on("messages.upsert", async ({ messages, type }) => {
