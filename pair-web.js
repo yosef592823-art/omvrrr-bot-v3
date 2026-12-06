@@ -18,6 +18,7 @@ const BASE_SESSIONS_DIR = path.resolve("sessions");
 const MAIN_AUTH_DIR = path.join(BASE_SESSIONS_DIR, "main");
 const CODE_TTL_MS = 20000;
 const RESPAWN_COOLDOWN_MS = 10000;
+const WA_BROWSER = Browsers.macOS("Desktop");
 
 fs.mkdirSync(MAIN_AUTH_DIR, { recursive: true });
 
@@ -40,6 +41,19 @@ let qrStartPromise = null;
 const extraSessions = new Map();
 const extraBotProcesses = new Map();
 const extraLastExitAt = new Map();
+
+function createSocketConfig(version, state) {
+  return {
+    version,
+    auth: state,
+    printQRInTerminal: false,
+    browser: WA_BROWSER,
+    markOnlineOnConnect: false,
+    syncFullHistory: false,
+    connectTimeoutMs: 25000,
+    keepAliveIntervalMs: 15000,
+  };
+}
 
 function hasValidCreds(dir) {
   try {
@@ -262,14 +276,7 @@ async function startExtraQrSession(_retry = 0) {
     const { state, saveCreds } = await useMultiFileAuthState(dir);
     const { version } = await fetchLatestBaileysVersion();
 
-    const qrSock = makeWASocket({
-      version,
-      auth: state,
-      printQRInTerminal: false,
-      browser: Browsers.ubuntu("Chrome"),
-      markOnlineOnConnect: false,
-      syncFullHistory: false,
-    });
+    const qrSock = makeWASocket(createSocketConfig(version, state));
 
     qrState.sock = qrSock;
     qrSock.ev.on("creds.update", saveCreds);
@@ -337,12 +344,13 @@ async function startExtraQrSession(_retry = 0) {
   return qrStartPromise;
 }
 
-function waitForWsOpen(targetSock, timeoutMs = 8000) {
+function waitForWsOpen(targetSock, timeoutMs = 10000) {
   return new Promise((resolve) => {
     if (!targetSock) return resolve(false);
     if (targetSock.ws?.readyState === 1) return resolve(true);
 
     let done = false;
+    let closedEarly = false;
     const finish = (val) => {
       if (done) return;
       done = true;
@@ -355,6 +363,8 @@ function waitForWsOpen(targetSock, timeoutMs = 8000) {
     const onUpdate = ({ connection }) => {
       if (connection === "open" || targetSock.ws?.readyState === 1) {
         finish(true);
+      } else if (connection === "close" && !closedEarly) {
+        closedEarly = true;
       }
     };
 
@@ -362,14 +372,38 @@ function waitForWsOpen(targetSock, timeoutMs = 8000) {
       if (targetSock.ws?.readyState === 1) {
         finish(true);
       }
-    }, 250);
+    }, 200);
 
     const timer = setTimeout(() => finish(targetSock.ws?.readyState === 1), timeoutMs);
     targetSock.ev?.on?.("connection.update", onUpdate);
   });
 }
 
-async function startExtraNumberSession(phone, _postPairRestarts = 0) {
+async function requestCodeWithRetry(targetSock, phone, attempts = 3) {
+  let lastErr = null;
+  for (let i = 0; i < attempts; i++) {
+    try {
+      await waitForWsOpen(targetSock, 10000);
+      await new Promise((r) => setTimeout(r, 1200 + i * 500));
+      if (typeof targetSock.requestPairingCode !== "function") {
+        throw new Error("تعذر طلب كود الاقتران لهذا الرقم");
+      }
+      const rawCode = await targetSock.requestPairingCode(phone);
+      const formattedCode = formatPairingCode(rawCode);
+      if (formattedCode) return formattedCode;
+      lastErr = new Error("لم يتم إرجاع كود صحيح");
+    } catch (e) {
+      lastErr = e;
+      const msg = String(e?.message || "").toLowerCase();
+      if (!msg.includes("closed") && !msg.includes("connection") && i >= 1) {
+        break;
+      }
+    }
+  }
+  throw lastErr || new Error("Connection Closed");
+}
+
+async function startExtraNumberSession(phone, _postPairRestarts = 0, _attempt = 0) {
   const clean = sanitizePhone(phone);
   if (clean.length < 7) {
     throw new Error("رقم غير صالح");
@@ -402,18 +436,12 @@ async function startExtraNumberSession(phone, _postPairRestarts = 0) {
   const { state, saveCreds } = await useMultiFileAuthState(dir);
   const { version } = await fetchLatestBaileysVersion();
 
-  const extraSock = makeWASocket({
-    version,
-    auth: state,
-    printQRInTerminal: false,
-    browser: Browsers.ubuntu("Chrome"),
-    markOnlineOnConnect: false,
-    syncFullHistory: false,
-  });
+  const extraSock = makeWASocket(createSocketConfig(version, state));
 
   entry.sock = extraSock;
   extraSock.ev.on("creds.update", saveCreds);
 
+  let earlyClose = false;
   extraSock.ev.on("connection.update", async ({ connection, lastDisconnect, qr }) => {
     if (extraSessions.get(clean) !== entry) return;
 
@@ -446,6 +474,7 @@ async function startExtraNumberSession(phone, _postPairRestarts = 0) {
     }
     if (connection === "close") {
       entry.connected = false;
+      earlyClose = true;
       const code = getStatusCode(lastDisconnect);
       const loggedOut = code === DisconnectReason.loggedOut;
       if (loggedOut) {
@@ -458,7 +487,7 @@ async function startExtraNumberSession(phone, _postPairRestarts = 0) {
       if (code === 515 && _postPairRestarts < 2) {
         setTimeout(() => {
           if (extraSessions.get(clean) === entry) {
-            startExtraNumberSession(clean, _postPairRestarts + 1).catch(() => {});
+            startExtraNumberSession(clean, _postPairRestarts + 1, 0).catch(() => {});
           }
         }, 1500);
       }
@@ -469,22 +498,22 @@ async function startExtraNumberSession(phone, _postPairRestarts = 0) {
     return "";
   }
 
-  await waitForWsOpen(extraSock, 8000);
-  await new Promise((r) => setTimeout(r, 1500));
-
-  if (typeof extraSock.requestPairingCode === "function") {
-    const rawCode = await extraSock.requestPairingCode(clean);
-    const formattedCode = formatPairingCode(rawCode);
-    if (!formattedCode) throw new Error("لم يتم إرجاع كود صحيح");
+  try {
+    const formattedCode = await requestCodeWithRetry(extraSock, clean, 3);
     entry.pairingCode = formattedCode;
     entry.waitingPairingInput = true;
     entry.status = "كود";
     setPairingCodeValue(formattedCode, clean);
     statusText = "كود";
     return formattedCode;
+  } catch (err) {
+    safeCloseSocket(extraSock);
+    if (_attempt < 2 && (earlyClose || /closed|connection|timeout/i.test(String(err?.message || "")))) {
+      await new Promise((r) => setTimeout(r, 1500));
+      return startExtraNumberSession(clean, 0, _attempt + 1);
+    }
+    throw err;
   }
-
-  throw new Error("تعذر طلب كود الاقتران لهذا الرقم");
 }
 
 function findBg() {
@@ -518,14 +547,7 @@ async function initSocket() {
     const { state, saveCreds } = await useMultiFileAuthState(MAIN_AUTH_DIR);
     const { version } = await fetchLatestBaileysVersion();
 
-    const currentSock = makeWASocket({
-      version,
-      auth: state,
-      printQRInTerminal: false,
-      browser: Browsers.ubuntu("Chrome"),
-      markOnlineOnConnect: false,
-      syncFullHistory: false,
-    });
+    const currentSock = makeWASocket(createSocketConfig(version, state));
 
     sock = currentSock;
     currentSock.ev.on("creds.update", saveCreds);
@@ -573,7 +595,7 @@ async function initSocket() {
         const loggedOut = statusCode === DisconnectReason.loggedOut;
         statusText = "كود";
         if (!loggedOut) {
-          scheduleMainInit(4000);
+          scheduleMainInit(5000);
         }
       }
     });
@@ -582,7 +604,7 @@ async function initSocket() {
     await closePairingSocket();
     if (mainBotHandedOff) return;
     statusText = "كود";
-    scheduleMainInit(5000);
+    scheduleMainInit(6000);
   } finally {
     mainStarting = false;
   }
