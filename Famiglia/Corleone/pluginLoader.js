@@ -8,6 +8,16 @@ const PLUGINS_DIR = path.resolve("./Famiglia/plugins");
 const watchTimers = new Map();
 const sections = new Map();
 const MAX_CONCURRENCY = 6;
+const PER_PLUGIN_TIMEOUT_MS = 5000;
+
+function importWithTimeout(url, ms, label) {
+  return Promise.race([
+    import(url),
+    new Promise((_, reject) =>
+      setTimeout(() => reject(new Error(`Timeout after ${ms}ms importing ${label}`)), ms)
+    ),
+  ]);
+}
 
 async function runPool(items, worker, limit = MAX_CONCURRENCY) {
   const queue = [...items];
@@ -23,6 +33,7 @@ async function runPool(items, worker, limit = MAX_CONCURRENCY) {
 export async function loadPlugins() {
   plugins.clear();
   sections.clear();
+  console.log("[PLUGINS] Scanning directory:", PLUGINS_DIR);
   await loadDir(PLUGINS_DIR);
   const unique = new Set(plugins.values());
   log.ok(`تم تحميل الإضافات: ${unique.size} أمر (${plugins.size} اسم)`);
@@ -32,7 +43,8 @@ async function loadDir(dir) {
   let entries;
   try {
     entries = readdirSync(dir, { withFileTypes: true });
-  } catch {
+  } catch (e) {
+    console.warn("[PLUGINS] Cannot read dir:", dir, e.message);
     return;
   }
 
@@ -49,10 +61,12 @@ async function loadDir(dir) {
 }
 
 async function loadPlugin(filePath) {
+  const relName = path.relative(PLUGINS_DIR, filePath);
   try {
     if (!existsSync(filePath) || statSync(filePath).isDirectory()) return;
+    console.log("[PLUGINS] Loading:", relName);
     const url = pathToFileURL(filePath).href + `?t=${Date.now()}`;
-    const mod = await import(url);
+    const mod = await importWithTimeout(url, PER_PLUGIN_TIMEOUT_MS, relName);
     if (!mod.default?.name || !mod.default?.run) {
       log.warn(`إضافة بلا بنية صحيحة: ${filePath}`);
       return;

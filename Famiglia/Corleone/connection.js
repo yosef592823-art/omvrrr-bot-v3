@@ -30,7 +30,8 @@ const ZOMBIE_CHECK_DELAY_MS = 25000;
 const ZOMBIE_PROBE_MS = 12000;
 const MAX_STORE_SIZE = 150;
 const MAX_PENDING_MESSAGES = 50;
-const WA_BROWSER = Browsers.macOS("Desktop");
+const WA_BROWSER = Browsers.ubuntu("Chrome");
+const FALLBACK_WA_VERSION = [2, 3000, 1015901307];
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -312,6 +313,16 @@ function removeSessionDirSafely(sessionDir, botLabel) {
   }
 }
 
+async function resolveWaVersion() {
+  try {
+    const fetched = await fetchLatestBaileysVersion();
+    if (Array.isArray(fetched?.version) && fetched.version.length === 3) {
+      return fetched.version;
+    }
+  } catch {}
+  return FALLBACK_WA_VERSION;
+}
+
 export async function createConnection({
   sessionDir = config.sessionDir,
   botLabel = "MAIN",
@@ -337,7 +348,7 @@ export async function createConnection({
   }
 
   const { state, saveCreds, closeDb } = await useSQLiteAuthState(sessionDir);
-  const { version } = await fetchLatestBaileysVersion();
+  const version = await resolveWaVersion();
 
   let useCode = false;
   let phone = phoneNumber;
