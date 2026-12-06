@@ -1,5 +1,6 @@
 process.on("unhandledRejection", (e) => console.error("[PAIR_WEB UNHANDLED_REJECTION]", e));
 process.on("uncaughtException", (e) => console.error("[PAIR_WEB UNCAUGHT]", e));
+
 import http from "http";
 import fs from "fs";
 import path from "path";
@@ -22,6 +23,9 @@ fs.mkdirSync(MAIN_AUTH_DIR, { recursive: true });
 
 let sock = null;
 let socketConnected = false;
+let mainInitTimer = null;
+let mainStarting = false;
+
 let latestQrDataUrl = null;
 let latestPairingCode = null;
 let latestPairingExpiresAt = 0;
@@ -32,6 +36,7 @@ let mainBotHandedOff = false;
 let lastMainExitAt = 0;
 
 let extraQrSession = null;
+let qrStartPromise = null;
 const extraSessions = new Map();
 const extraBotProcesses = new Map();
 const extraLastExitAt = new Map();
@@ -143,6 +148,24 @@ function listSavedNumbers() {
   return numbers;
 }
 
+function safeCloseSocket(targetSock) {
+  if (!targetSock) return;
+  try {
+    targetSock.ev?.removeAllListeners?.("connection.update");
+    targetSock.ev?.removeAllListeners?.("creds.update");
+  } catch (_) {}
+  try {
+    if (typeof targetSock.end === "function") {
+      targetSock.end(undefined);
+    }
+  } catch (_) {}
+  try {
+    if (targetSock.ws && typeof targetSock.ws.close === "function") {
+      targetSock.ws.close();
+    }
+  } catch (_) {}
+}
+
 function spawnBotForSession(sessionId, sessionDir, { requireCreds = false } = {}) {
   if (!fs.existsSync("index.js")) return;
   if (requireCreds && !hasValidCreds(sessionDir)) return;
@@ -164,7 +187,8 @@ function spawnBotForSession(sessionId, sessionDir, { requireCreds = false } = {}
       },
       cwd: process.cwd(),
     });
-    ch.on("exit", (code, signal) => { console.error("[CHILD EXIT]", { sessionId, code, signal });
+    ch.on("exit", (code, signal) => {
+      console.error("[CHILD EXIT]", { sessionId, code, signal });
       lastMainExitAt = Date.now();
       mainBotStarted = false;
       mainBotHandedOff = false;
@@ -173,6 +197,8 @@ function spawnBotForSession(sessionId, sessionDir, { requireCreds = false } = {}
         setTimeout(() => {
           spawnBotForSession("main", MAIN_AUTH_DIR, { requireCreds: true });
         }, RESPAWN_COOLDOWN_MS);
+      } else {
+        scheduleMainInit(2500);
       }
     });
     return;
@@ -193,108 +219,125 @@ function spawnBotForSession(sessionId, sessionDir, { requireCreds = false } = {}
     cwd: process.cwd(),
   });
   extraBotProcesses.set(sessionId, ch);
-  ch.on("exit", (code, signal) => { console.error("[CHILD EXIT]", { sessionId, code, signal });
+  ch.on("exit", (code, signal) => {
+    console.error("[CHILD EXIT]", { sessionId, code, signal });
     extraLastExitAt.set(sessionId, Date.now());
     extraBotProcesses.delete(sessionId);
   });
 }
 
+function scheduleMainInit(delayMs = 3000) {
+  if (mainBotHandedOff || mainBotStarted) return;
+  if (mainInitTimer) clearTimeout(mainInitTimer);
+  mainInitTimer = setTimeout(() => {
+    mainInitTimer = null;
+    initSocket().catch(() => {});
+  }, delayMs);
+}
+
 async function startExtraQrSession(_retry = 0) {
-  if (extraQrSession?.sock) {
-    try {
-      extraQrSession.sock.ev?.removeAllListeners?.("connection.update");
-      extraQrSession.sock.ev?.removeAllListeners?.("creds.update");
-      if (typeof extraQrSession.sock.end === "function") extraQrSession.sock.end(undefined);
-    } catch (_) {}
+  if (qrStartPromise && _retry === 0) {
+    return qrStartPromise;
   }
 
-  const tempId = extraQrSession?.id || `qr_${Date.now()}`;
-  const dir = path.join(BASE_SESSIONS_DIR, tempId);
-  fs.mkdirSync(dir, { recursive: true });
-
-  const qrState = {
-    id: tempId,
-    dir,
-    sock: null,
-    qr: null,
-    status: "باركود",
-    restarting: false,
-  };
-  extraQrSession = qrState;
-
-  const { state, saveCreds } = await useMultiFileAuthState(dir);
-  const { version } = await fetchLatestBaileysVersion();
-
-  const qrSock = makeWASocket({
-    version,
-    auth: state,
-    printQRInTerminal: false,
-    browser: Browsers.ubuntu("Chrome"),
-    markOnlineOnConnect: false,
-    syncFullHistory: false,
-  });
-
-  qrState.sock = qrSock;
-  qrSock.ev.on("creds.update", saveCreds);
-
-  qrSock.ev.on("connection.update", async ({ connection, lastDisconnect, qr }) => {
-    if (extraQrSession !== qrState) return;
-
-    if (qr) {
-      qrState.qr = await QRCode.toDataURL(qr);
-      qrState.status = "باركود";
+  const run = async () => {
+    if (extraQrSession?.sock) {
+      safeCloseSocket(extraQrSession.sock);
     }
 
-    if (connection === "open") {
-      qrState.qr = null;
-      qrState.restarting = false;
-      qrState.status = "باركود";
-      try {
-        await saveCreds();
-      } catch (_) {}
-      const meNum = String(qrSock.user?.id || "").split(":")[0].split("@")[0];
-      const finalId = meNum && /^\d{7,}$/.test(meNum) ? meNum : tempId;
-      const finalDir = path.join(BASE_SESSIONS_DIR, finalId);
-      try {
-        if (typeof qrSock.end === "function") qrSock.end(undefined);
-      } catch (_) {}
-      try {
-        if (finalId !== tempId && fs.existsSync(dir)) {
-          fs.cpSync(dir, finalDir, { recursive: true });
-          fs.rmSync(dir, { recursive: true, force: true });
-        }
-      } catch (_) {}
-      extraQrSession = null;
-      setTimeout(() => {
-        spawnBotForSession(finalId, finalDir, { requireCreds: true });
-      }, 1500);
-      return;
-    }
+    const tempId = extraQrSession?.id || `qr_${Date.now()}`;
+    const dir = path.join(BASE_SESSIONS_DIR, tempId);
+    fs.mkdirSync(dir, { recursive: true });
 
-    if (connection === "close") {
-      const code = getStatusCode(lastDisconnect);
-      const loggedOut = code === DisconnectReason.loggedOut;
-      if (loggedOut) {
+    const qrState = {
+      id: tempId,
+      dir,
+      sock: null,
+      qr: null,
+      status: "باركود",
+      restarting: false,
+    };
+    extraQrSession = qrState;
+
+    const { state, saveCreds } = await useMultiFileAuthState(dir);
+    const { version } = await fetchLatestBaileysVersion();
+
+    const qrSock = makeWASocket({
+      version,
+      auth: state,
+      printQRInTerminal: false,
+      browser: Browsers.ubuntu("Chrome"),
+      markOnlineOnConnect: false,
+      syncFullHistory: false,
+    });
+
+    qrState.sock = qrSock;
+    qrSock.ev.on("creds.update", saveCreds);
+
+    qrSock.ev.on("connection.update", async ({ connection, lastDisconnect, qr }) => {
+      if (extraQrSession !== qrState) return;
+
+      if (qr) {
         try {
-          fs.rmSync(dir, { recursive: true, force: true });
+          qrState.qr = await QRCode.toDataURL(qr);
+          qrState.status = "باركود";
+        } catch (_) {}
+      }
+
+      if (connection === "open") {
+        qrState.qr = null;
+        qrState.restarting = false;
+        qrState.status = "باركود";
+        try {
+          await saveCreds();
+        } catch (_) {}
+        const meNum = String(qrSock.user?.id || "").split(":")[0].split("@")[0];
+        const finalId = meNum && /^\d{7,}$/.test(meNum) ? meNum : tempId;
+        const finalDir = path.join(BASE_SESSIONS_DIR, finalId);
+        safeCloseSocket(qrSock);
+        try {
+          if (finalId !== tempId && fs.existsSync(dir)) {
+            fs.cpSync(dir, finalDir, { recursive: true });
+            fs.rmSync(dir, { recursive: true, force: true });
+          }
         } catch (_) {}
         extraQrSession = null;
+        setTimeout(() => {
+          spawnBotForSession(finalId, finalDir, { requireCreds: true });
+        }, 1500);
         return;
       }
 
-      if (!qrState.restarting && _retry < 3) {
-        qrState.restarting = true;
-        setTimeout(() => {
-          if (extraQrSession === qrState) {
-            startExtraQrSession(_retry + 1).catch(() => {});
-          }
-        }, 1200);
+      if (connection === "close") {
+        const code = getStatusCode(lastDisconnect);
+        const loggedOut = code === DisconnectReason.loggedOut;
+        if (loggedOut) {
+          try {
+            fs.rmSync(dir, { recursive: true, force: true });
+          } catch (_) {}
+          extraQrSession = null;
+          return;
+        }
+
+        if (!qrState.restarting && _retry < 3) {
+          qrState.restarting = true;
+          setTimeout(() => {
+            if (extraQrSession === qrState) {
+              startExtraQrSession(_retry + 1).catch(() => {});
+            }
+          }, 1800);
+        }
       }
-    }
+    });
+  };
+
+  qrStartPromise = run().finally(() => {
+    qrStartPromise = null;
   });
+  return qrStartPromise;
 }
 
-function waitForWsOpen(targetSock, timeoutMs = 7000) {
+function waitForWsOpen(targetSock, timeoutMs = 8000) {
   return new Promise((resolve) => {
     if (!targetSock) return resolve(false);
     if (targetSock.ws?.readyState === 1) return resolve(true);
@@ -309,8 +352,8 @@ function waitForWsOpen(targetSock, timeoutMs = 7000) {
       resolve(val);
     };
 
-    const onUpdate = () => {
-      if (targetSock.ws?.readyState === 1) {
+    const onUpdate = ({ connection }) => {
+      if (connection === "open" || targetSock.ws?.readyState === 1) {
         finish(true);
       }
     };
@@ -335,11 +378,7 @@ async function startExtraNumberSession(phone, _postPairRestarts = 0) {
 
   const prevEntry = extraSessions.get(clean);
   if (prevEntry?.sock) {
-    try {
-      prevEntry.sock.ev?.removeAllListeners?.("connection.update");
-      prevEntry.sock.ev?.removeAllListeners?.("creds.update");
-      if (typeof prevEntry.sock.end === "function") prevEntry.sock.end(undefined);
-    } catch (_) {}
+    safeCloseSocket(prevEntry.sock);
   }
 
   if (_postPairRestarts === 0) {
@@ -399,9 +438,7 @@ async function startExtraNumberSession(phone, _postPairRestarts = 0) {
       try {
         await saveCreds();
       } catch (_) {}
-      try {
-        if (typeof extraSock.end === "function") extraSock.end(undefined);
-      } catch (_) {}
+      safeCloseSocket(extraSock);
       setTimeout(() => {
         spawnBotForSession(clean, dir, { requireCreds: true });
       }, 1500);
@@ -423,7 +460,7 @@ async function startExtraNumberSession(phone, _postPairRestarts = 0) {
           if (extraSessions.get(clean) === entry) {
             startExtraNumberSession(clean, _postPairRestarts + 1).catch(() => {});
           }
-        }, 1200);
+        }, 1500);
       }
     }
   });
@@ -432,7 +469,7 @@ async function startExtraNumberSession(phone, _postPairRestarts = 0) {
     return "";
   }
 
-  await waitForWsOpen(extraSock, 7000);
+  await waitForWsOpen(extraSock, 8000);
   await new Promise((r) => setTimeout(r, 1500));
 
   if (typeof extraSock.requestPairingCode === "function") {
@@ -467,31 +504,21 @@ async function closePairingSocket() {
   const current = sock;
   sock = null;
   socketConnected = false;
-  if (!current) return;
-  try {
-    current.ev.removeAllListeners("connection.update");
-    current.ev.removeAllListeners("creds.update");
-  } catch (_) {}
-  try {
-    if (typeof current.end === "function") {
-      current.end(undefined);
-    }
-  } catch (_) {}
-  try {
-    if (current.ws && typeof current.ws.close === "function") {
-      current.ws.close();
-    }
-  } catch (_) {}
+  safeCloseSocket(current);
 }
 
 async function initSocket() {
-  if (mainBotHandedOff || mainBotStarted) return;
+  if (mainBotHandedOff || mainBotStarted || mainStarting) return;
+  mainStarting = true;
   try {
+    if (sock) {
+      await closePairingSocket();
+    }
     socketConnected = false;
     const { state, saveCreds } = await useMultiFileAuthState(MAIN_AUTH_DIR);
     const { version } = await fetchLatestBaileysVersion();
 
-    sock = makeWASocket({
+    const currentSock = makeWASocket({
       version,
       auth: state,
       printQRInTerminal: false,
@@ -500,10 +527,11 @@ async function initSocket() {
       syncFullHistory: false,
     });
 
-    sock.ev.on("creds.update", saveCreds);
+    sock = currentSock;
+    currentSock.ev.on("creds.update", saveCreds);
 
-    sock.ev.on("connection.update", async ({ connection, lastDisconnect, qr }) => {
-      if (mainBotHandedOff) return;
+    currentSock.ev.on("connection.update", async ({ connection, lastDisconnect, qr }) => {
+      if (mainBotHandedOff || sock !== currentSock) return;
 
       if (connection === "connecting") {
         socketConnected = true;
@@ -512,10 +540,12 @@ async function initSocket() {
 
       if (qr) {
         socketConnected = true;
-        latestQrDataUrl = await QRCode.toDataURL(qr);
-        if (!latestPairingCode) {
-          statusText = "باركود";
-        }
+        try {
+          latestQrDataUrl = await QRCode.toDataURL(qr);
+          if (!latestPairingCode) {
+            statusText = "باركود";
+          }
+        } catch (_) {}
       }
 
       if (connection === "open") {
@@ -534,20 +564,27 @@ async function initSocket() {
 
       if (connection === "close") {
         socketConnected = false;
+        if (sock === currentSock) {
+          sock = null;
+        }
+        safeCloseSocket(currentSock);
         if (mainBotHandedOff) return;
         const statusCode = getStatusCode(lastDisconnect);
         const loggedOut = statusCode === DisconnectReason.loggedOut;
         statusText = "كود";
         if (!loggedOut) {
-          setTimeout(initSocket, 2000);
+          scheduleMainInit(4000);
         }
       }
     });
-  } catch (e) {
+  } catch (_) {
     socketConnected = false;
+    await closePairingSocket();
     if (mainBotHandedOff) return;
     statusText = "كود";
-    setTimeout(initSocket, 4000);
+    scheduleMainInit(5000);
+  } finally {
+    mainStarting = false;
   }
 }
 
@@ -694,7 +731,7 @@ const htmlPage = `<!doctype html>
       <div class="code-box" id="codeBox"></div>
     </div>
     <div class="box" id="qrPanel" style="display:none">
-      <div class="qr-hint" id="qrHint">باركود</div>
+      <div class="qr-hint" id="qrHint">جاري تجهيز الباركود...</div>
       <img class="qr" id="qrImg" alt="QR Code" />
     </div>
   </div>
@@ -719,6 +756,12 @@ const htmlPage = `<!doctype html>
       }, 20000);
     }
 
+    async function triggerQrRequest() {
+      try {
+        await fetch("/api/qr", { method: "POST" });
+      } catch (_) {}
+    }
+
     function setMode(m) {
       mode = m;
       document.getElementById("tabCode").classList.toggle("active", m === "code");
@@ -728,8 +771,9 @@ const htmlPage = `<!doctype html>
       document.getElementById("status").innerText = m === "qr" ? "باركود" : "كود";
       if (m === "qr" && !qrRequestedOnce) {
         qrRequestedOnce = true;
-        fetch("/api/qr", { method: "POST" }).catch(() => {});
+        triggerQrRequest();
       }
+      refreshQrOnly();
     }
 
     async function requestCode() {
@@ -744,13 +788,17 @@ const htmlPage = `<!doctype html>
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ phone: raw }),
         });
-        const d = await r.json();
+        const text = await r.text();
+        let d = {};
+        try { d = JSON.parse(text); } catch (_) {}
         if (!r.ok) {
-          alert(d.error || "تعذر إنشاء الكود");
+          alert(d.error || "تعذر إنشاء الكود، حاول مرة أخرى");
         } else if (d.code) {
           showCodeOnce(d.code);
         }
         await refreshQrOnly();
+      } catch (_) {
+        alert("انقطع الاتصال مؤقتاً، أعد المحاولة");
       } finally {
         btn.disabled = false;
         btn.innerText = "طلب كود الربط";
@@ -759,7 +807,8 @@ const htmlPage = `<!doctype html>
 
     async function refreshQrOnly() {
       try {
-        const r = await fetch("/api/state");
+        const r = await fetch("/api/state", { cache: "no-store" });
+        if (!r.ok) return;
         const d = await r.json();
         document.getElementById("status").innerText = mode === "qr" ? "باركود" : "كود";
         const qi = document.getElementById("qrImg");
@@ -771,6 +820,7 @@ const htmlPage = `<!doctype html>
         } else {
           qi.style.display = "none";
           qh.style.display = "block";
+          qh.innerText = mode === "qr" ? "جاري تجهيز الباركود..." : "باركود";
         }
       } catch (_) {}
     }
@@ -793,7 +843,7 @@ const server = http.createServer((req, res) => {
   }
   if (req.method === "GET" && req.url === "/api/state") {
     const pairingCode = consumeCurrentPairingCode();
-    res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+    res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
     return res.end(
       JSON.stringify({
         status: extraQrSession?.status || statusText,
@@ -806,12 +856,16 @@ const server = http.createServer((req, res) => {
   if (req.method === "POST" && req.url === "/api/qr") {
     startExtraQrSession()
       .then(() => {
-        res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
-        res.end(JSON.stringify({ ok: true }));
+        if (!res.writableEnded) {
+          res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+          res.end(JSON.stringify({ ok: true }));
+        }
       })
       .catch((e) => {
-        res.writeHead(500, { "Content-Type": "application/json; charset=utf-8" });
-        res.end(JSON.stringify({ error: e.message }));
+        if (!res.writableEnded) {
+          res.writeHead(500, { "Content-Type": "application/json; charset=utf-8" });
+          res.end(JSON.stringify({ error: e.message }));
+        }
       });
     return;
   }
@@ -844,19 +898,21 @@ const server = http.createServer((req, res) => {
         res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
         return res.end(JSON.stringify({ ok: true, code, multiSession: true }));
       } catch (e) {
-        res.writeHead(500, { "Content-Type": "application/json; charset=utf-8" });
-        return res.end(JSON.stringify({ error: e.message }));
+        if (!res.writableEnded) {
+          res.writeHead(500, { "Content-Type": "application/json; charset=utf-8" });
+          return res.end(JSON.stringify({ error: e.message }));
+        }
       }
     });
     return;
   }
-  res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+  res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
   res.end(htmlPage);
 });
 
 server.listen(PORT, "0.0.0.0", () => {
   console.log(`PAIR_WEB_RUNNING on http://0.0.0.0:${PORT}`);
-  initSocket();
+  initSocket().catch(() => {});
   const extraSaved = listSavedNumbers().filter((s) => s.id !== "main" && /^\d{7,}$/.test(s.id));
   extraSaved.forEach((s, idx) => {
     setTimeout(() => {
