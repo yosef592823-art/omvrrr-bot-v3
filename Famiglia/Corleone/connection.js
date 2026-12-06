@@ -5,6 +5,7 @@ import makeWASocket, {
   initAuthCreds,
   BufferJSON,
   proto,
+  Browsers,
 } from "@whiskeysockets/baileys";
 import pino from "pino";
 import { mkdir } from "fs/promises";
@@ -20,15 +21,16 @@ import { handleMessage, registerGroupCacheEvents } from "./messageHandler.js";
 import { registerAntifeatures } from "./مضاد/index.js";
 import { initButtons } from "./buttons.js";
 
-const PAIRING_DELAY_MS = 3000;
-const CONNECTION_TIMEOUT_MS = 75_000;
-const MIN_RECONNECT_DELAY_MS = 5000;
-const MAX_RECONNECT_DELAY_MS = 30000;
-const RESTART_DELAY_MS = Math.max(Number(config.reconnectDelay) || 5000, MIN_RECONNECT_DELAY_MS);
+const PAIRING_DELAY_MS = 2500;
+const CONNECTION_TIMEOUT_MS = 35_000;
+const MIN_RECONNECT_DELAY_MS = 4000;
+const MAX_RECONNECT_DELAY_MS = 25000;
+const RESTART_DELAY_MS = Math.max(Number(config.reconnectDelay) || 4000, MIN_RECONNECT_DELAY_MS);
 const ZOMBIE_CHECK_DELAY_MS = 25000;
-const ZOMBIE_PROBE_MS = 15000;
+const ZOMBIE_PROBE_MS = 12000;
 const MAX_STORE_SIZE = 150;
 const MAX_PENDING_MESSAGES = 50;
+const WA_BROWSER = Browsers.macOS("Desktop");
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -66,7 +68,7 @@ export function attachSocketState(sock) {
   sock.__num = numOf(sock);
   let waiters = [];
 
-  sock.waitForOpen = (timeoutMs = 30000) =>
+  sock.waitForOpen = (timeoutMs = 25000) =>
     new Promise((resolve) => {
       if (sock.isOpen) return resolve(true);
       const onOpen = () => {
@@ -96,7 +98,7 @@ export function attachSocketState(sock) {
   return sock;
 }
 
-async function waitForLive(sock, timeoutMs = 30000) {
+async function waitForLive(sock, timeoutMs = 25000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const live = liveRegistry.get(sock.__num);
@@ -134,7 +136,7 @@ export function makeSendResilient(sock) {
         return await invoke(sock);
       } catch (err) {
         if (!isConnClosed(err)) throw err;
-        const live = await waitForLive(sock, 30000);
+        const live = await waitForLive(sock, 25000);
         if (!live) throw err;
         return await invoke(live);
       }
@@ -396,6 +398,11 @@ export async function createConnection({
         sock.end(err);
       }
     } catch {}
+    try {
+      if (sock?.ws && typeof sock.ws.close === "function") {
+        sock.ws.close();
+      }
+    } catch {}
   }
 
   async function flushPending() {
@@ -433,14 +440,14 @@ export async function createConnection({
       },
       printQRInTerminal: !useCode,
       logger: pino({ level: "silent" }),
-      browser: ["Ubuntu", "Chrome", "20.0.04"],
+      browser: WA_BROWSER,
       syncFullHistory: false,
       markOnlineOnConnect: false,
       generateHighQualityLinkPreview: false,
-      connectTimeoutMs: 60000,
-      keepAliveIntervalMs: 30000,
-      retryRequestDelayMs: 3000,
-      defaultQueryTimeoutMs: 60000,
+      connectTimeoutMs: 25000,
+      keepAliveIntervalMs: 15000,
+      retryRequestDelayMs: 2500,
+      defaultQueryTimeoutMs: 30000,
       getMessage: async (key) => msgStore.get(`${key.remoteJid}:${key.id}`)?.message || undefined,
     });
   } catch (e) {
@@ -520,34 +527,34 @@ export async function createConnection({
       const reason = lastDisconnect?.error?.message || "غير معروف";
       log.warn(`[${botLabel}] ❌ انقطع الاتصال ← الرمز: ${code} | ${reason}`);
 
-      if (code === DisconnectReason.loggedOut) {
-        log.error(`[${botLabel}] تم تسجيل الخروج — جاري التنظيف التلقائي للجلسة...`);
+      try {
+        if (code === DisconnectReason.loggedOut) {
+          log.error(`[${botLabel}] تم تسجيل الخروج — جاري التنظيف التلقائي للجلسة...`);
+          removeSessionDirSafely(sessionDir, botLabel);
+          return;
+        }
+
+        if (code === DisconnectReason.connectionReplaced) {
+          log.error(`[${botLabel}] تم استبدال الجلسة بأخرى. الإيقاف.`);
+          return;
+        }
+
+        if (code === DisconnectReason.badSession) {
+          log.error(`[${botLabel}] جلسة تالفة — تنظيف وإعادة الاتصال...`);
+          return reconnect({ wipe: true });
+        }
+
+        if (code === DisconnectReason.restartRequired) {
+          log.info(`[${botLabel}] إعادة تشغيل مطلوبة — إعادة الاتصال بالجلسة المحفوظة...`);
+          return reconnect({ resetAttempt: true, delayBeforeMs: RESTART_DELAY_MS });
+        }
+
+        const nextDelay = getBackoffDelay(_attempt + 1);
+        log.info(`[${botLabel}] إعادة الاتصال (المحاولة ${_attempt + 1}) بعد ${Math.round(nextDelay / 1000)} ث...`);
+        reconnect({ delayBeforeMs: nextDelay });
+      } finally {
         closeDb();
-        removeSessionDirSafely(sessionDir, botLabel);
-        return;
       }
-
-      if (code === DisconnectReason.connectionReplaced) {
-        log.error(`[${botLabel}] تم استبدال الجلسة بأخرى. الإيقاف.`);
-        closeDb();
-        return;
-      }
-
-      closeDb();
-
-      if (code === DisconnectReason.badSession) {
-        log.error(`[${botLabel}] جلسة تالفة — تنظيف وإعادة الاتصال...`);
-        return reconnect({ wipe: true });
-      }
-
-      if (code === DisconnectReason.restartRequired) {
-        log.info(`[${botLabel}] إعادة تشغيل مطلوبة — إعادة الاتصال بالجلسة المحفوظة...`);
-        return reconnect({ resetAttempt: true, delayBeforeMs: RESTART_DELAY_MS });
-      }
-
-      const nextDelay = getBackoffDelay(_attempt + 1);
-      log.info(`[${botLabel}] إعادة الاتصال (المحاولة ${_attempt + 1}) بعد ${Math.round(nextDelay / 1000)} ث...`);
-      reconnect({ delayBeforeMs: nextDelay });
     }
   });
 
