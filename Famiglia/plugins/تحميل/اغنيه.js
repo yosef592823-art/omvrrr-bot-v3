@@ -1,341 +1,207 @@
 import axios from "axios";
-import yts from "yt-search";
-import { createRequire } from "module";
 
-const require = createRequire(import.meta.url);
-let ytdl = null;
-try {
-  const m = require("@distube/ytdl-core");
-  ytdl =
-    typeof m === "function"
-      ? m
-      : typeof m?.default === "function"
-      ? m.default
-      : typeof m?.ytdl === "function"
-      ? m.ytdl
-      : null;
-} catch {}
-
-const ID_RE = /(?:youtu\.be\/|youtube\.com\/(?:watch\?v=|embed\/|shorts\/|live\/|v\/))([\w-]{11})/i;
+const FRAME_ORIGIN = "https://frame.y2meta-uk.com";
+const API_BASE = "https://cnv.cx/v2";
 const LIMIT_MB = 60;
-const FAST_API_TIMEOUT_MS = 15000;
-const FAST_DL_TIMEOUT_MS = 35000;
+const UA =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
+const ID_RE =
+  /(?:youtu\.be\/|youtube\.com\/(?:watch\?v=|embed\/|shorts\/|live\/|v\/))([\w-]{11})/i;
 
-function pickUrlFromPayload(d) {
-  if (!d || typeof d !== "object") return "";
-  const candidates = [
-    d?.url,
-    d?.dl,
-    d?.download,
-    d?.download_url,
-    d?.link,
-    d?.mp3,
-    d?.audio,
-    d?.data?.url,
-    d?.data?.dl,
-    d?.data?.download,
-    d?.data?.download_url,
-    d?.data?.link,
-    d?.data?.mp3,
-    d?.result?.url,
-    d?.result?.dl,
-    d?.result?.download?.url,
-    d?.result?.download,
-    d?.result?.link,
-    d?.result?.mp3,
-    d?.result?.audio,
-    d?.response?.url,
-    d?.response?.dl,
-    d?.response?.link,
-  ];
-  for (const c of candidates) {
-    if (typeof c === "string" && /^https?:\/\//i.test(c.trim())) {
-      return c.trim();
-    }
-  }
-  return "";
+const MEDIA_OPTS = {
+  options: {
+    timeout: 0,
+    maxRedirects: 10,
+    maxContentLength: Infinity,
+    maxBodyLength: Infinity,
+    headers: { "user-agent": "Mozilla/5.0" },
+  },
+  mediaUploadTimeoutMs: 1000 * 60 * 60,
+};
+
+async function obtenerKey(videoId) {
+  const res = await fetch(`${API_BASE}/sanity/key?id=${encodeURIComponent(videoId)}`, {
+    headers: {
+      Origin: FRAME_ORIGIN,
+      Referer: FRAME_ORIGIN + "/",
+      Accept: "*/*",
+      "Content-Type": "application/json",
+      "User-Agent": UA,
+    },
+  });
+  if (!res.ok) throw new Error(`sanity/key ردّ بـ ${res.status}`);
+  const data = await res.json();
+  if (!data.key) throw new Error("sanity/key لم يعِد مفتاحاً");
+  return data.key;
 }
 
-function pickTitleFromPayload(d) {
-  if (!d || typeof d !== "object") return "";
-  return String(
-    d?.title ||
-      d?.data?.title ||
-      d?.result?.title ||
-      d?.result?.download?.title ||
-      d?.response?.title ||
-      ""
-  ).trim();
+async function obtenerAudio(videoId) {
+  const key = await obtenerKey(videoId);
+
+  const body = new URLSearchParams({
+    link: `https://youtu.be/${videoId}`,
+    format: "mp3",
+    audioBitrate: "128",
+    videoQuality: "720",
+    filenameStyle: "pretty",
+    vCodec: "h264",
+  });
+
+  const res = await fetch(`${API_BASE}/converter`, {
+    method: "POST",
+    headers: {
+      Origin: FRAME_ORIGIN,
+      Referer: FRAME_ORIGIN + "/",
+      Accept: "*/*",
+      "Content-Type": "application/x-www-form-urlencoded",
+      key,
+      "User-Agent": UA,
+    },
+    body,
+  });
+  if (!res.ok) throw new Error(`المحوّل ردّ بـ ${res.status}`);
+
+  const data = await res.json();
+  if (!data.url) throw new Error("المحوّل لم يُعِد رابطاً");
+  return { url: data.url, filename: data.filename || `${videoId}.mp3` };
 }
 
-function makeStandardExtractor(extraFn) {
-  return (d) => {
-    if (typeof extraFn === "function") {
-      const custom = extraFn(d);
-      if (custom?.url) return custom;
-    }
-    const url = pickUrlFromPayload(d);
-    if (!url) return null;
-    return { url, title: pickTitleFromPayload(d) };
-  };
-}
-
-const AUDIO_APIS = [
-  {
-    name: "btch",
-    url: "https://api.btch.biz/download/ytmp3",
-    params: (ytUrl) => ({ url: ytUrl }),
-    extract: makeStandardExtractor((d) => {
-      const link = d?.data?.url || d?.data?.dl || d?.url;
-      return link ? { url: link, title: d?.data?.title || d?.title } : null;
-    }),
-  },
-  {
-    name: "vreden",
-    url: "https://api.vreden.my.id/api/ytmp3",
-    params: (ytUrl) => ({ url: ytUrl }),
-    extract: makeStandardExtractor((d) => {
-      const link = d?.result?.download?.url || d?.result?.url || d?.url;
-      return link ? { url: link, title: d?.result?.title || d?.title } : null;
-    }),
-  },
-  {
-    name: "alyacore",
-    url: "https://api.alyacore.xyz/dl/fastytmp3",
-    params: (ytUrl) => ({ url: ytUrl, key: "Duarte-zz12" }),
-    extract: makeStandardExtractor((d) => {
-      const link = d?.data?.dl || d?.data?.url || d?.url;
-      return link ? { url: link, title: d?.data?.title || d?.title } : null;
-    }),
-  },
-  {
-    name: "siputzx",
-    url: "https://api.siputzx.my.id/api/d/ytmp3",
-    params: (ytUrl) => ({ url: ytUrl }),
-    extract: makeStandardExtractor((d) => {
-      const link = d?.data?.dl || d?.data?.url || d?.url;
-      return link ? { url: link, title: d?.data?.title || d?.title } : null;
-    }),
-  },
-  {
-    name: "vreden_v2",
-    url: "https://api.vreden.my.id/api/v1/download/youtube/audio",
-    params: (ytUrl) => ({ url: ytUrl, quality: "128" }),
-    extract: makeStandardExtractor(),
-  },
-  {
-    name: "siputzx_yta",
-    url: "https://api.siputzx.my.id/api/d/yta",
-    params: (ytUrl) => ({ url: ytUrl }),
-    extract: makeStandardExtractor(),
-  },
-  {
-    name: "btch_yta",
-    url: "https://api.btch.biz/download/yta",
-    params: (ytUrl) => ({ url: ytUrl }),
-    extract: makeStandardExtractor(),
-  },
-  {
-    name: "delirius_ytmp3",
-    url: "https://api.delirius.store/download/ytmp3",
-    params: (ytUrl) => ({ url: ytUrl }),
-    extract: makeStandardExtractor(),
-  },
-  {
-    name: "ryzendesu_ytmp3",
-    url: "https://api.ryzendesu.vip/api/downloader/ytmp3",
-    params: (ytUrl) => ({ url: ytUrl }),
-    extract: makeStandardExtractor(),
-  },
-  {
-    name: "lolhuman_ytmp3",
-    url: "https://api.lolhuman.xyz/api/ytaudio",
-    params: (ytUrl) => ({ url: ytUrl }),
-    extract: makeStandardExtractor(),
-  },
-  {
-    name: "zenzxz_ytmp3",
-    url: "https://api.zenzxz.my.id/api/downloader/ytmp3",
-    params: (ytUrl) => ({ url: ytUrl }),
-    extract: makeStandardExtractor(),
-  },
-  {
-    name: "neoxr_ytmp3",
-    url: "https://api.neoxr.eu/api/youtube",
-    params: (ytUrl) => ({ url: ytUrl, type: "mp3", quality: "128kbps" }),
-    extract: makeStandardExtractor(),
-  },
-  {
-    name: "dikaardnt_ytmp3",
-    url: "https://api.dikaardnt.com/api/download/ytmp3",
-    params: (ytUrl) => ({ url: ytUrl }),
-    extract: makeStandardExtractor(),
-  },
-  {
-    name: "agatz_ytmp3",
-    url: "https://api.agatz.xyz/api/ytmp3",
-    params: (ytUrl) => ({ url: ytUrl }),
-    extract: makeStandardExtractor(),
-  },
-  {
-    name: "itzpire_ytmp3",
-    url: "https://itzpire.com/download/ytmp3",
-    params: (ytUrl) => ({ url: ytUrl }),
-    extract: makeStandardExtractor(),
-  },
-];
-
-function extractVideoId(input = "") {
-  const m = String(input).match(ID_RE);
-  return m ? m[1] : null;
-}
-
-async function resolveVideoMeta(queryText = "") {
-  const cleanQuery = String(queryText || "").trim();
-  if (!cleanQuery) return null;
-
-  const vid = extractVideoId(cleanQuery);
-  if (vid) {
-    try {
-      const info = await yts({ videoId: vid });
-      if (info) {
-        return {
-          videoId: info.videoId || vid,
-          title: info.title || "مقطع صوتي",
-          url: info.url || `https://www.youtube.com/watch?v=${vid}`,
-          duration: info.timestamp || "غير معروف",
-          seconds: Number(info.seconds || 0),
-          author: info.author?.name || "غير معروف",
-          thumbnail: info.thumbnail || `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`,
-        };
-      }
-    } catch {}
-  }
-
-  const searchRes = await yts(cleanQuery);
-  const firstVideo =
-    Array.isArray(searchRes?.videos) && searchRes.videos.length ? searchRes.videos[0] : null;
-  if (!firstVideo) return null;
-
-  return {
-    videoId: firstVideo.videoId || extractVideoId(firstVideo.url) || "",
-    title: firstVideo.title || cleanQuery,
-    url:
-      firstVideo.url ||
-      (firstVideo.videoId ? `https://www.youtube.com/watch?v=${firstVideo.videoId}` : ""),
-    duration: firstVideo.timestamp || "غير معروف",
-    seconds: Number(firstVideo.seconds || 0),
-    author: firstVideo.author?.name || "غير معروف",
-    thumbnail:
-      firstVideo.thumbnail ||
-      (firstVideo.videoId ? `https://i.ytimg.com/vi/${firstVideo.videoId}/hqdefault.jpg` : null),
-  };
-}
-
-async function downloadAudioBuffer(dlUrl) {
-  const res = await axios.get(dlUrl, {
+async function descargarBuffer(url) {
+  const res = await axios.get(url, {
     responseType: "arraybuffer",
-    timeout: FAST_DL_TIMEOUT_MS,
-    maxRedirects: 6,
-    headers: { "User-Agent": "Mozilla/5.0" },
+    timeout: 0,
+    maxRedirects: 10,
+    maxContentLength: Infinity,
+    maxBodyLength: Infinity,
+    headers: {
+      "User-Agent": UA,
+      Origin: FRAME_ORIGIN,
+      Referer: FRAME_ORIGIN + "/",
+      Accept: "*/*",
+    },
   });
-  const buf = Buffer.from(res.data);
-  if (!buf || buf.length < 1024) throw new Error("الملف الصوتي فارغ");
-
-  const sizeMb = buf.length / (1024 * 1024);
-  if (sizeMb > LIMIT_MB) throw new Error(`حجم المقطع كبير جداً (${sizeMb.toFixed(1)} MB)`);
-  return buf;
+  return Buffer.from(res.data);
 }
 
-async function fetchFastAudio(ytUrl) {
-  for (const api of AUDIO_APIS) {
-    try {
-      const { data } = await axios.get(api.url, {
-        params: api.params(ytUrl),
-        timeout: FAST_API_TIMEOUT_MS,
-        headers: { "User-Agent": "Mozilla/5.0" },
+async function buscarYouTube(query, limite = 5) {
+  const url = `https://www.youtube.com/results?search_query=${encodeURIComponent(query)}&hl=ar`;
+  const res = await fetch(url, {
+    headers: {
+      "User-Agent": UA,
+      "Accept-Language": "ar,en-US;q=0.9,en;q=0.8",
+      Cookie: "CONSENT=YES+1; SOCS=CAI",
+    },
+  });
+  const html = await res.text();
+
+  const m = html.match(/var ytInitialData\s*=\s*(\{.+?\});<\/script>/s);
+  if (!m) throw new Error("تعذّرت قراءة صفحة يوتيوب");
+
+  const data = JSON.parse(m[1]);
+  const secciones =
+    data?.contents?.twoColumnSearchResultsRenderer?.primaryContents?.sectionListRenderer?.contents || [];
+
+  const resultados = [];
+  for (const sec of secciones) {
+    for (const item of sec?.itemSectionRenderer?.contents || []) {
+      const v = item.videoRenderer;
+      if (!v?.videoId || !v.lengthText) continue;
+
+      resultados.push({
+        id: v.videoId,
+        titulo: v.title?.runs?.[0]?.text || "بدون عنوان",
+        canal: v.ownerText?.runs?.[0]?.text || "غير معروف",
+        duracion: v.lengthText?.simpleText || "--:--",
+        vistas: v.viewCountText?.simpleText || "",
+        url: `https://youtu.be/${v.videoId}`,
       });
-      const parsed = api.extract(data);
-      if (parsed?.url) {
-        try {
-          const buf = await downloadAudioBuffer(parsed.url);
-          return { buffer: buf, title: parsed.title || "" };
-        } catch {}
-      }
-    } catch {}
+      if (resultados.length >= limite) return resultados;
+    }
   }
-  return null;
+  return resultados;
 }
 
-async function downloadViaYtdlFallback(ytUrl) {
-  if (typeof ytdl !== "function") throw new Error("مكتبة ytdl غير متاحة كدالة في هذه البيئة");
-  const stream = ytdl(ytUrl, {
-    filter: "audioonly",
-    quality: "highestaudio",
-    highWaterMark: 1 << 25,
-  });
-
-  const chunks = [];
-  let totalBytes = 0;
-  const maxBytes = LIMIT_MB * 1024 * 1024;
-
-  return await new Promise((resolve, reject) => {
-    stream.on("data", (chunk) => {
-      totalBytes += chunk.length;
-      if (totalBytes > maxBytes) {
-        stream.destroy();
-        reject(new Error(`حجم المقطع كبير جداً (${(totalBytes / (1024 * 1024)).toFixed(1)} MB)`));
-        return;
-      }
-      chunks.push(chunk);
-    });
-    stream.on("end", () => {
-      const buf = Buffer.concat(chunks);
-      if (!buf || buf.length < 1024) reject(new Error("الملف الصوتي فارغ"));
-      else resolve(buf);
-    });
-    stream.on("error", (err) => reject(err));
-  });
-}
+const cleanFileName = (name) =>
+  String(name)
+    .replace(/[\\/:*?"<>|]/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 80) || "song";
 
 export default {
   name: ["اغنيه", "أغنية", "اغنية-صوت", "song"],
-  description: "يبحث عن أغنية من يوتيوب ويرسل الملف الصوتي بسرعة",
+  description: "يبحث عن أغنية من يوتيوب ويرسل الملف الصوتي",
   category: "التحميل",
 
   async run({ sock, from, msg, args, text, reply }) {
     const query = (Array.isArray(args) && args.length ? args.join(" ") : String(text || "")).trim();
-    if (!query) return await reply({ text: "❌ اكتب اسم الأغنية أو رابط يوتيوب." });
+    if (!query) {
+      return await reply({ text: "❌ اكتب اسم الأغنية أو رابط يوتيوب." });
+    }
 
     await reply({ text: `🔎 جاري البحث والتحميل: *${query}*...` });
 
     try {
-      const meta = await resolveVideoMeta(query);
-      if (!meta || !meta.url) return await reply({ text: "❌ لم يتم العثور على الأغنية." });
-
-      let audioBuf = null;
-      let finalTitle = meta.title || "song";
-
-      const fastRes = await fetchFastAudio(meta.url);
-      if (fastRes?.buffer) {
-        finalTitle = fastRes.title || finalTitle;
-        audioBuf = fastRes.buffer;
-      } else {
-        audioBuf = await downloadViaYtdlFallback(meta.url);
+      const idDirecto = query.match(ID_RE)?.[1];
+      let descarga = null;
+      if (idDirecto) {
+        descarga = obtenerAudio(idDirecto);
+        descarga.catch(() => {});
       }
 
-      const safeTitle = finalTitle.replace(/[\\/:*?"<>|]+/g, "_").slice(0, 50);
+      const results = await buscarYouTube(idDirecto || query, 5);
+      const video = idDirecto ? results.find((r) => r.id === idDirecto) || results[0] : results[0];
 
-      await sock.sendMessage(
-        from,
-        {
-          audio: audioBuf,
-          mimetype: "audio/mpeg",
-          ptt: false,
-          fileName: `${safeTitle}.mp3`,
-        },
-        { quoted: msg }
-      );
+      const videoId = idDirecto || video?.id;
+      if (!videoId) {
+        return await reply({ text: "❌ لم يتم العثور على الأغنية." });
+      }
+
+      if (!descarga) {
+        descarga = obtenerAudio(videoId);
+        descarga.catch(() => {});
+      }
+
+      const resDl = await descarga;
+      if (!resDl?.url) {
+        return await reply({ text: "❌ لم يتم الحصول على رابط التحميل الصوتي." });
+      }
+
+      const buffer = await descargarBuffer(resDl.url);
+      if (!buffer || buffer.length < 1024) {
+        return await reply({ text: "❌ الملف الصوتي فارغ أو غير صالح." });
+      }
+
+      const sizeMB = buffer.length / (1024 * 1024);
+      const rawTitle =
+        video?.titulo && video.titulo !== "بدون عنوان"
+          ? video.titulo
+          : resDl.filename.replace(/\.mp3$/i, "");
+      const fileName = `${cleanFileName(rawTitle)}.mp3`;
+
+      if (sizeMB >= LIMIT_MB) {
+        await sock.sendMessage(
+          from,
+          {
+            document: buffer,
+            mimetype: "audio/mpeg",
+            fileName,
+            caption: `🎵 *${rawTitle}* (${sizeMB.toFixed(1)} MB)`,
+          },
+          { quoted: msg, ...MEDIA_OPTS }
+        );
+      } else {
+        await sock.sendMessage(
+          from,
+          {
+            audio: buffer,
+            mimetype: "audio/mpeg",
+            ptt: false,
+            fileName,
+          },
+          { quoted: msg, ...MEDIA_OPTS }
+        );
+      }
     } catch (err) {
       console.error("[اغنيه] خطأ:", err);
       return await reply({ text: `❌ فشل التحميل: ${err?.message || err}` });
