@@ -77,11 +77,11 @@ function resolveSelfJid(sock) {
   }
 }
 
-function resolveSenderJid(msg) {
+function resolveSenderJid(sock, msg) {
   const raw =
     msg?.key?.participant ||
     msg?.participant ||
-    (msg?.key?.fromMe ? null : msg?.key?.remoteJid) ||
+    (msg?.key?.fromMe ? resolveSelfJid(sock) : msg?.key?.remoteJid) ||
     "";
   if (!raw) return null;
   try {
@@ -154,7 +154,6 @@ async function sendToSelfChat(sock, entry) {
 async function captureAndForward(sock, msg) {
   const id = msg?.key?.id;
   if (!id || cache.has(id) || !msg.message) return;
-  if (msg.key?.fromMe) return;
 
   const media = findViewOnceMedia(msg.message);
   if (!media) return;
@@ -162,9 +161,7 @@ async function captureAndForward(sock, msg) {
 
   if (!media.obj.mediaKey || !(media.obj.url || media.obj.directPath)) {
     console.warn(
-      `[ViewOnceCache] ⚠️ وصلت ${media.label} مرة واحدة من ${
-        msg.key.participant || msg.key.remoteJid
-      } بس واتساب مبعتش بياناتها للبوت`
+      `[ViewOnceCache] ⚠️ وصلت ${media.label} مرة واحدة (${id}) بدون mediaKey/url/directPath`
     );
     return;
   }
@@ -185,7 +182,7 @@ async function captureAndForward(sock, msg) {
     const buf = Buffer.concat(chunks);
     if (buf.length < 100) return;
 
-    const sender = resolveSenderJid(msg);
+    const sender = resolveSenderJid(sock, msg);
     const entry = {
       id,
       buf,
