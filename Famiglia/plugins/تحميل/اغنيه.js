@@ -1,4 +1,5 @@
 import axios from "axios";
+import yts from "yt-search";
 
 const FRAME_ORIGIN = "https://frame.y2meta-uk.com";
 const API_BASE = "https://cnv.cx/v2";
@@ -19,6 +20,49 @@ const MEDIA_OPTS = {
   mediaUploadTimeoutMs: 1000 * 60 * 60,
 };
 
+function pickUrlFromPayload(d) {
+  if (!d || typeof d !== "object") return "";
+  const candidates = [
+    d?.url,
+    d?.dl,
+    d?.download,
+    d?.download_url,
+    d?.link,
+    d?.mp3,
+    d?.audio,
+    d?.data?.url,
+    d?.data?.dl,
+    d?.data?.download,
+    d?.data?.download_url,
+    d?.data?.link,
+    d?.data?.mp3,
+    d?.result?.url,
+    d?.result?.dl,
+    d?.result?.download?.url,
+    d?.result?.download,
+    d?.result?.link,
+    d?.result?.mp3,
+    d?.result?.audio,
+  ];
+  for (const c of candidates) {
+    if (typeof c === "string" && /^https?:\/\//i.test(c.trim())) {
+      return c.trim();
+    }
+  }
+  return "";
+}
+
+const BACKUP_APIS = [
+  { name: "btch", url: "https://api.btch.biz/download/ytmp3", params: (u) => ({ url: u }) },
+  { name: "vreden", url: "https://api.vreden.my.id/api/ytmp3", params: (u) => ({ url: u }) },
+  { name: "siputzx", url: "https://api.siputzx.my.id/api/d/ytmp3", params: (u) => ({ url: u }) },
+  { name: "delirius", url: "https://api.delirius.store/download/ytmp3", params: (u) => ({ url: u }) },
+  { name: "ryzendesu", url: "https://api.ryzendesu.vip/api/downloader/ytmp3", params: (u) => ({ url: u }) },
+  { name: "zenzxz", url: "https://api.zenzxz.my.id/api/downloader/ytmp3", params: (u) => ({ url: u }) },
+  { name: "agatz", url: "https://api.agatz.xyz/api/ytmp3", params: (u) => ({ url: u }) },
+  { name: "itzpire", url: "https://itzpire.com/download/ytmp3", params: (u) => ({ url: u }) },
+];
+
 async function obtenerKey(videoId) {
   const res = await fetch(`${API_BASE}/sanity/key?id=${encodeURIComponent(videoId)}`, {
     headers: {
@@ -35,7 +79,7 @@ async function obtenerKey(videoId) {
   return data.key;
 }
 
-async function obtenerAudio(videoId) {
+async function obtenerAudioPrimary(videoId) {
   const key = await obtenerKey(videoId);
 
   const body = new URLSearchParams({
@@ -63,24 +107,51 @@ async function obtenerAudio(videoId) {
 
   const data = await res.json();
   if (!data.url) throw new Error("المحوّل لم يُعِد رابطاً");
-  return { url: data.url, filename: data.filename || `${videoId}.mp3` };
+  return { url: data.url, filename: data.filename || `${videoId}.mp3`, useFrameHeaders: true };
 }
 
-async function descargarBuffer(url) {
-  const res = await axios.get(url, {
+async function obtenerAudioFromBackups(videoId) {
+  const ytUrl = `https://www.youtube.com/watch?v=${videoId}`;
+  for (const api of BACKUP_APIS) {
+    try {
+      const { data } = await axios.get(api.url, {
+        params: api.params(ytUrl),
+        timeout: 18000,
+        headers: { "User-Agent": UA },
+      });
+      const dlUrl = pickUrlFromPayload(data);
+      if (dlUrl) {
+        return { url: dlUrl, filename: `${videoId}.mp3`, useFrameHeaders: false };
+      }
+    } catch {}
+  }
+  return null;
+}
+
+async function descargarBuffer(dlInfo) {
+  const headers = dlInfo.useFrameHeaders
+    ? {
+        "User-Agent": UA,
+        Origin: FRAME_ORIGIN,
+        Referer: FRAME_ORIGIN + "/",
+        Accept: "*/*",
+      }
+    : {
+        "User-Agent": UA,
+        Accept: "*/*",
+      };
+
+  const res = await axios.get(dlInfo.url, {
     responseType: "arraybuffer",
-    timeout: 0,
+    timeout: 45000,
     maxRedirects: 10,
     maxContentLength: Infinity,
     maxBodyLength: Infinity,
-    headers: {
-      "User-Agent": UA,
-      Origin: FRAME_ORIGIN,
-      Referer: FRAME_ORIGIN + "/",
-      Accept: "*/*",
-    },
+    headers,
   });
-  return Buffer.from(res.data);
+  const buf = Buffer.from(res.data);
+  if (!buf || buf.length < 1024) throw new Error("الملف الصوتي فارغ");
+  return buf;
 }
 
 async function buscarYouTube(query, limite = 5) {
@@ -95,30 +166,38 @@ async function buscarYouTube(query, limite = 5) {
   const html = await res.text();
 
   const m = html.match(/var ytInitialData\s*=\s*(\{.+?\});<\/script>/s);
-  if (!m) throw new Error("تعذّرت قراءة صفحة يوتيوب");
+  if (m) {
+    const data = JSON.parse(m[1]);
+    const secciones =
+      data?.contents?.twoColumnSearchResultsRenderer?.primaryContents?.sectionListRenderer?.contents || [];
 
-  const data = JSON.parse(m[1]);
-  const secciones =
-    data?.contents?.twoColumnSearchResultsRenderer?.primaryContents?.sectionListRenderer?.contents || [];
+    const resultados = [];
+    for (const sec of secciones) {
+      for (const item of sec?.itemSectionRenderer?.contents || []) {
+        const v = item.videoRenderer;
+        if (!v?.videoId || !v.lengthText) continue;
 
-  const resultados = [];
-  for (const sec of secciones) {
-    for (const item of sec?.itemSectionRenderer?.contents || []) {
-      const v = item.videoRenderer;
-      if (!v?.videoId || !v.lengthText) continue;
-
-      resultados.push({
-        id: v.videoId,
-        titulo: v.title?.runs?.[0]?.text || "بدون عنوان",
-        canal: v.ownerText?.runs?.[0]?.text || "غير معروف",
-        duracion: v.lengthText?.simpleText || "--:--",
-        vistas: v.viewCountText?.simpleText || "",
-        url: `https://youtu.be/${v.videoId}`,
-      });
-      if (resultados.length >= limite) return resultados;
+        resultados.push({
+          id: v.videoId,
+          titulo: v.title?.runs?.[0]?.text || "بدون عنوان",
+          canal: v.ownerText?.runs?.[0]?.text || "غير معروف",
+          duracion: v.lengthText?.simpleText || "--:--",
+          url: `https://youtu.be/${v.videoId}`,
+        });
+        if (resultados.length >= limite) return resultados;
+      }
     }
+    if (resultados.length) return resultados;
   }
-  return resultados;
+
+  const searchRes = await yts(query);
+  return (searchRes?.videos || []).slice(0, limite).map((v) => ({
+    id: v.videoId,
+    titulo: v.title || "بدون عنوان",
+    canal: v.author?.name || "غير معروف",
+    duracion: v.timestamp || "--:--",
+    url: v.url || `https://youtu.be/${v.videoId}`,
+  }));
 }
 
 const cleanFileName = (name) =>
@@ -130,7 +209,7 @@ const cleanFileName = (name) =>
 
 export default {
   name: ["اغنيه", "أغنية", "اغنية-صوت", "song"],
-  description: "يبحث عن أغنية من يوتيوب ويرسل الملف الصوتي",
+  description: "يبحث عن أغنية من يوتيوب ويرسل الملف الصوتي مع بدائل تلقائية",
   category: "التحميل",
 
   async run({ sock, from, msg, args, text, reply }) {
@@ -143,12 +222,6 @@ export default {
 
     try {
       const idDirecto = query.match(ID_RE)?.[1];
-      let descarga = null;
-      if (idDirecto) {
-        descarga = obtenerAudio(idDirecto);
-        descarga.catch(() => {});
-      }
-
       const results = await buscarYouTube(idDirecto || query, 5);
       const video = idDirecto ? results.find((r) => r.id === idDirecto) || results[0] : results[0];
 
@@ -157,26 +230,27 @@ export default {
         return await reply({ text: "❌ لم يتم العثور على الأغنية." });
       }
 
-      if (!descarga) {
-        descarga = obtenerAudio(videoId);
-        descarga.catch(() => {});
-      }
+      let buffer = null;
+      let chosenFilename = `${videoId}.mp3`;
 
-      const resDl = await descarga;
-      if (!resDl?.url) {
-        return await reply({ text: "❌ لم يتم الحصول على رابط التحميل الصوتي." });
-      }
-
-      const buffer = await descargarBuffer(resDl.url);
-      if (!buffer || buffer.length < 1024) {
-        return await reply({ text: "❌ الملف الصوتي فارغ أو غير صالح." });
+      try {
+        const primary = await obtenerAudioPrimary(videoId);
+        chosenFilename = primary.filename || chosenFilename;
+        buffer = await descargarBuffer(primary);
+      } catch {
+        const backup = await obtenerAudioFromBackups(videoId);
+        if (!backup?.url) {
+          throw new Error("كل المحولات تعذّر عليها تحميل هذا المقطع حالياً");
+        }
+        chosenFilename = backup.filename || chosenFilename;
+        buffer = await descargarBuffer(backup);
       }
 
       const sizeMB = buffer.length / (1024 * 1024);
       const rawTitle =
         video?.titulo && video.titulo !== "بدون عنوان"
           ? video.titulo
-          : resDl.filename.replace(/\.mp3$/i, "");
+          : chosenFilename.replace(/\.mp3$/i, "");
       const fileName = `${cleanFileName(rawTitle)}.mp3`;
 
       if (sizeMB >= LIMIT_MB) {
