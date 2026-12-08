@@ -18,7 +18,7 @@ const BASE_SESSIONS_DIR = path.resolve("sessions");
 const MAIN_AUTH_DIR = path.join(BASE_SESSIONS_DIR, "main");
 const CODE_TTL_MS = 45000;
 const RESPAWN_COOLDOWN_MS = 10000;
-const WA_BROWSER = Browsers.ubuntu("Chrome");
+const WA_BROWSER = Browsers.macOS("Desktop");
 
 fs.mkdirSync(MAIN_AUTH_DIR, { recursive: true });
 
