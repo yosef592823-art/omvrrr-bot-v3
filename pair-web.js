@@ -298,11 +298,12 @@ async function startExtraQrSession(_retry = 0) {
         qrState.status = "باركود";
         try {
           await saveCreds();
+          await new Promise((r) => setTimeout(r, 2500));
+          await saveCreds();
         } catch (_) {}
         const meNum = String(qrSock.user?.id || "").split(":")[0].split("@")[0];
         const finalId = meNum && /^\d{7,}$/.test(meNum) ? meNum : tempId;
         const finalDir = path.join(BASE_SESSIONS_DIR, finalId);
-        safeCloseSocket(qrSock);
         try {
           if (finalId !== tempId && fs.existsSync(dir)) {
             fs.cpSync(dir, finalDir, { recursive: true });
@@ -310,8 +311,9 @@ async function startExtraQrSession(_retry = 0) {
           }
         } catch (_) {}
         extraQrSession = null;
+        spawnBotForSession(finalId, finalDir, { requireCreds: true });
         setTimeout(() => {
-          spawnBotForSession(finalId, finalDir, { requireCreds: true });
+          safeCloseSocket(qrSock);
         }, 1500);
         return;
       }
@@ -579,10 +581,12 @@ async function initSocket() {
         statusText = "كود";
         try {
           await saveCreds();
+          await new Promise((r) => setTimeout(r, 2500));
+          await saveCreds();
         } catch (_) {}
-        await closePairingSocket();
+        spawnBotForSession("main", MAIN_AUTH_DIR, { requireCreds: true });
         setTimeout(() => {
-          spawnBotForSession("main", MAIN_AUTH_DIR, { requireCreds: true });
+          closePairingSocket().catch(() => {});
         }, 1500);
         return;
       }
@@ -906,7 +910,14 @@ const server = http.createServer((req, res) => {
         }
 
         if (!pairLocks.get(clean) && sock && typeof sock.requestPairingCode === "function" && socketConnected && !hasValidCreds(MAIN_AUTH_DIR)) {
-          pairLocks.set(clean, true); await new Promise((r) => setTimeout(r, 2200)); let rawCode; try { rawCode = await sock.requestPairingCode(clean); } finally { pairLocks.delete(clean); }
+          pairLocks.set(clean, true);
+          await new Promise((r) => setTimeout(r, 2200));
+          let rawCode;
+          try {
+            rawCode = await sock.requestPairingCode(clean);
+          } finally {
+            pairLocks.delete(clean);
+          }
           const formattedCode = formatPairingCode(rawCode);
           setPairingCodeValue(formattedCode, null);
           statusText = "كود";
