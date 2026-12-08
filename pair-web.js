@@ -154,7 +154,114 @@ function listSavedNumbers() {
         if (hasCreds || live || proc) {
           numbers.push({
             id: entry.name,
-            label: `+${entry.name}`, connected: Boolean(live?.connected \vert{}\vert{} proc \vert{}\vert{} hasCreds), }); } } } } catch (_) {} return numbers; }  function safeCloseSocket(targetSock) { if (!targetSock) return; try { targetSock.ev?.removeAllListeners?.("connection.update"); targetSock.ev?.removeAllListeners?.("creds.update"); } catch (_) {} try { if (typeof targetSock.end === "function") { targetSock.end(undefined); } } catch (_) {} try { if (targetSock.ws && typeof targetSock.ws.close === "function") { targetSock.ws.close(); } } catch (_) {} }  function spawnBotForSession(sessionId, sessionDir, { requireCreds = false } = {}) { if (!fs.existsSync("index.js")) return; if (requireCreds && !hasValidCreds(sessionDir)) return;  if (sessionId === "main") { if (mainBotStarted) return; const sinceLastExit = Date.now() - lastMainExitAt; if (lastMainExitAt > 0 && sinceLastExit < RESPAWN_COOLDOWN_MS) return;  mainBotStarted = true; mainBotHandedOff = true; statusText = "كود"; const ch = spawn(process.execPath, ["index.js"], { stdio: "inherit", env: { ...process.env, SESSION_ID: "main", SESSION_DIR: sessionDir, }, cwd: process.cwd(), }); ch.on("exit", (code, signal) => { console.error("[CHILD EXIT]", { sessionId, code, signal }); lastMainExitAt = Date.now(); mainBotStarted = false; mainBotHandedOff = false; statusText = "كود"; if (hasValidCreds(MAIN_AUTH_DIR)) { setTimeout(() => { spawnBotForSession("main", MAIN_AUTH_DIR, { requireCreds: true }); }, RESPAWN_COOLDOWN_MS); } else { scheduleMainInit(2500); } }); return; }  if (extraBotProcesses.has(sessionId)) return; const prevExit = extraLastExitAt.get(sessionId) \vert{}\vert{} 0; if (prevExit > 0 && Date.now() - prevExit < RESPAWN_COOLDOWN_MS) return;  const ch = spawn(process.execPath, ["index.js"], { stdio: "inherit", env: { ...process.env, SESSION_ID: sessionId, SESSION_DIR: sessionDir, PHONE_NUMBER: sessionId, }, cwd: process.cwd(), }); extraBotProcesses.set(sessionId, ch); ch.on("exit", (code, signal) => { console.error("[CHILD EXIT]", { sessionId, code, signal }); extraLastExitAt.set(sessionId, Date.now()); extraBotProcesses.delete(sessionId); }); }  function scheduleMainInit(delayMs = 3000) { if (mainBotHandedOff \vert{}\vert{} mainBotStarted) return; if (mainInitTimer) clearTimeout(mainInitTimer); mainInitTimer = setTimeout(() => { mainInitTimer = null; initSocket().catch(() => {}); }, delayMs); }  async function startExtraQrSession(_retry = 0) { if (qrStartPromise && _retry === 0) { return qrStartPromise; }  const run = async () => { if (extraQrSession?.sock) { safeCloseSocket(extraQrSession.sock); }  const tempId = extraQrSession?.id \vert{}\vert{} `qr_${Date.now()}`;
+            label: `+${entry.name}`,
+            connected: Boolean(live?.connected || proc || hasCreds),
+          });
+        }
+      }
+    }
+  } catch (_) {}
+  return numbers;
+}
+
+function safeCloseSocket(targetSock) {
+  if (!targetSock) return;
+  try {
+    targetSock.ev?.removeAllListeners?.("connection.update");
+    targetSock.ev?.removeAllListeners?.("creds.update");
+  } catch (_) {}
+  try {
+    if (typeof targetSock.end === "function") {
+      targetSock.end(undefined);
+    }
+  } catch (_) {}
+  try {
+    if (targetSock.ws && typeof targetSock.ws.close === "function") {
+      targetSock.ws.close();
+    }
+  } catch (_) {}
+}
+
+function spawnBotForSession(sessionId, sessionDir, { requireCreds = false } = {}) {
+  if (!fs.existsSync("index.js")) return;
+  if (requireCreds && !hasValidCreds(sessionDir)) return;
+
+  if (sessionId === "main") {
+    if (mainBotStarted) return;
+    const sinceLastExit = Date.now() - lastMainExitAt;
+    if (lastMainExitAt > 0 && sinceLastExit < RESPAWN_COOLDOWN_MS) return;
+
+    mainBotStarted = true;
+    mainBotHandedOff = true;
+    statusText = "كود";
+    const ch = spawn(process.execPath, ["index.js"], {
+      stdio: "inherit",
+      env: {
+        ...process.env,
+        SESSION_ID: "main",
+        SESSION_DIR: sessionDir,
+      },
+      cwd: process.cwd(),
+    });
+    ch.on("exit", (code, signal) => {
+      console.error("[CHILD EXIT]", { sessionId, code, signal });
+      lastMainExitAt = Date.now();
+      mainBotStarted = false;
+      mainBotHandedOff = false;
+      statusText = "كود";
+      if (hasValidCreds(MAIN_AUTH_DIR)) {
+        setTimeout(() => {
+          spawnBotForSession("main", MAIN_AUTH_DIR, { requireCreds: true });
+        }, RESPAWN_COOLDOWN_MS);
+      } else {
+        scheduleMainInit(2500);
+      }
+    });
+    return;
+  }
+
+  if (extraBotProcesses.has(sessionId)) return;
+  const prevExit = extraLastExitAt.get(sessionId) || 0;
+  if (prevExit > 0 && Date.now() - prevExit < RESPAWN_COOLDOWN_MS) return;
+
+  const ch = spawn(process.execPath, ["index.js"], {
+    stdio: "inherit",
+    env: {
+      ...process.env,
+      SESSION_ID: sessionId,
+      SESSION_DIR: sessionDir,
+      PHONE_NUMBER: sessionId,
+    },
+    cwd: process.cwd(),
+  });
+  extraBotProcesses.set(sessionId, ch);
+  ch.on("exit", (code, signal) => {
+    console.error("[CHILD EXIT]", { sessionId, code, signal });
+    extraLastExitAt.set(sessionId, Date.now());
+    extraBotProcesses.delete(sessionId);
+  });
+}
+
+function scheduleMainInit(delayMs = 3000) {
+  if (mainBotHandedOff || mainBotStarted) return;
+  if (mainInitTimer) clearTimeout(mainInitTimer);
+  mainInitTimer = setTimeout(() => {
+    mainInitTimer = null;
+    initSocket().catch(() => {});
+  }, delayMs);
+}
+
+async function startExtraQrSession(_retry = 0) {
+  if (qrStartPromise && _retry === 0) {
+    return qrStartPromise;
+  }
+
+  const run = async () => {
+    if (extraQrSession?.sock) {
+      safeCloseSocket(extraQrSession.sock);
+    }
+
+    const tempId = extraQrSession?.id || `qr_${Date.now()}`;
     const dir = path.join(BASE_SESSIONS_DIR, tempId);
     fs.mkdirSync(dir, { recursive: true });
 
@@ -542,4 +649,308 @@ const htmlPage = `<!doctype html>
       border: 1px solid rgba(254, 202, 202, 0.45);
       border-radius: 14px;
       padding: 13px;
-      width: 100
+      width: 100%;
+      max-width: 350px;
+      box-shadow: 0 16px 32px rgba(0, 0, 0, 0.5);
+      text-align: center;
+    }
+    h2 {
+      margin: 0 0 7px;
+      font-size: 16px;
+      color: #fef2f2;
+    }
+    .status {
+      background: rgba(69, 10, 10, 0.75);
+      padding: 6px 8px;
+      border-radius: 8px;
+      margin-bottom: 9px;
+      font-size: 11.5px;
+      color: #fecaca;
+    }
+    .tabs {
+      display: flex;
+      gap: 6px;
+      margin-bottom: 9px;
+    }
+    .tab {
+      flex: 1;
+      padding: 7px;
+      border: 1px solid rgba(254, 202, 202, 0.35);
+      border-radius: 8px;
+      background: rgba(69, 10, 10, 0.65);
+      color: #fecaca;
+      font-weight: bold;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .tab.active {
+      background: #dc2626;
+      color: #fff;
+      border-color: #fca5a5;
+    }
+    .box {
+      background: rgba(69, 10, 10, 0.68);
+      border: 1px solid rgba(254, 202, 202, 0.25);
+      border-radius: 10px;
+      padding: 9px;
+    }
+    input {
+      width: 100%;
+      box-sizing: border-box;
+      padding: 8px;
+      border-radius: 8px;
+      border: 1px solid rgba(254, 202, 202, 0.35);
+      background: rgba(24, 24, 27, 0.85);
+      color: #fff;
+      font-size: 12.5px;
+      margin-bottom: 7px;
+      text-align: left;
+      direction: ltr;
+    }
+    .btn {
+      width: 100%;
+      padding: 8px;
+      border: none;
+      border-radius: 8px;
+      background: #ef4444;
+      color: #fff;
+      font-weight: bold;
+      font-size: 12.5px;
+      cursor: pointer;
+    }
+    .btn:hover {
+      background: #b91c1c;
+    }
+    .code-box {
+      margin-top: 7px;
+      padding: 7px;
+      background: rgba(20, 83, 45, 0.92);
+      border: 1px solid #4ade80;
+      border-radius: 8px;
+      font-size: 16px;
+      letter-spacing: 3px;
+      font-weight: bold;
+      color: #f0fdf4;
+      display: none;
+    }
+    .qr-hint {
+      font-size: 12px;
+      color: #fecaca;
+      padding: 12px 4px;
+    }
+    img.qr {
+      width: 140px;
+      height: 140px;
+      border-radius: 8px;
+      background: #fff;
+      padding: 5px;
+      display: none;
+      margin: 0 auto;
+    }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h2>3MUVRR BOT</h2>
+    <div class="status" id="status">كود</div>
+    <div class="tabs">
+      <button type="button" class="tab active" id="tabCode" onclick="setMode('code')">طلب كود الربط</button>
+      <button type="button" class="tab" id="tabQr" onclick="setMode('qr')">الباركود</button>
+    </div>
+    <div class="box" id="codePanel">
+      <input id="phone" type="text" placeholder="رقم الهاتف: 201012345678" />
+      <button type="button" class="btn" id="btn" onclick="requestCode()">طلب كود الربط</button>
+      <div class="code-box" id="codeBox"></div>
+    </div>
+    <div class="box" id="qrPanel" style="display:none">
+      <div class="qr-hint" id="qrHint">جاري تجهيز الباركود...</div>
+      <img class="qr" id="qrImg" alt="QR Code" />
+    </div>
+  </div>
+  <script>
+    let mode = "code";
+    let qrRequestedOnce = false;
+    let hideCodeTimer = null;
+
+    function showCodeOnce(code) {
+      const cb = document.getElementById("codeBox");
+      if (!code) {
+        cb.style.display = "none";
+        cb.innerText = "";
+        return;
+      }
+      cb.style.display = "block";
+      cb.innerText = code;
+      if (hideCodeTimer) clearTimeout(hideCodeTimer);
+      hideCodeTimer = setTimeout(() => {
+        cb.style.display = "none";
+        cb.innerText = "";
+      }, 45000);
+    }
+
+    async function triggerQrRequest() {
+      try {
+        await fetch("/api/qr", { method: "POST" });
+      } catch (_) {}
+    }
+
+    function setMode(m) {
+      mode = m;
+      document.getElementById("tabCode").classList.toggle("active", m === "code");
+      document.getElementById("tabQr").classList.toggle("active", m === "qr");
+      document.getElementById("codePanel").style.display = m === "code" ? "block" : "none";
+      document.getElementById("qrPanel").style.display = m === "qr" ? "block" : "none";
+      document.getElementById("status").innerText = m === "qr" ? "باركود" : "كود";
+      if (m === "qr" && !qrRequestedOnce) {
+        qrRequestedOnce = true;
+        triggerQrRequest();
+      }
+      refreshQrOnly();
+    }
+
+    async function requestCode() {
+      const raw = document.getElementById("phone").value.replace(/[^0-9]/g, "");
+      if (raw.length < 7) return alert("اكتب رقم هاتف صحيح مع كود الدولة");
+      const btn = document.getElementById("btn");
+      btn.disabled = true;
+      btn.innerText = "جاري الإنشاء...";
+      try {
+        const r = await fetch("/api/pair", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ phone: raw }),
+        });
+        const text = await r.text();
+        let d = {};
+        try { d = JSON.parse(text); } catch (_) {}
+        if (!r.ok) {
+          alert(d.error || "تعذر إنشاء الكود، حاول مرة أخرى");
+        } else if (d.code) {
+          showCodeOnce(d.code);
+        }
+        await refreshQrOnly();
+      } catch (_) {
+        alert("انقطع الاتصال مؤقتاً، أعد المحاولة");
+      } finally {
+        btn.disabled = false;
+        btn.innerText = "طلب كود الربط";
+      }
+    }
+
+    async function refreshQrOnly() {
+      try {
+        const r = await fetch("/api/state", { cache: "no-store" });
+        if (!r.ok) return;
+        const d = await r.json();
+        document.getElementById("status").innerText = mode === "qr" ? "باركود" : "كود";
+        const qi = document.getElementById("qrImg");
+        const qh = document.getElementById("qrHint");
+        if (d.qr) {
+          qi.style.display = "block";
+          qi.src = d.qr;
+          qh.style.display = "none";
+        } else {
+          qi.style.display = "none";
+          qh.style.display = "block";
+          qh.innerText = mode === "qr" ? "جاري تجهيز الباركود..." : "باركود";
+        }
+      } catch (_) {}
+    }
+
+    refreshQrOnly();
+    setInterval(refreshQrOnly, 2000);
+  </script>
+</body>
+</html>`;
+
+const server = http.createServer((req, res) => {
+  if (req.method === "GET" && req.url.startsWith("/bg")) {
+    const bg = findBg();
+    if (!bg) {
+      res.writeHead(404);
+      return res.end("no bg");
+    }
+    res.writeHead(200, { "Content-Type": bg.mime, "Cache-Control": "no-store" });
+    return fs.createReadStream(bg.full).pipe(res);
+  }
+  if (req.method === "GET" && req.url === "/api/state") {
+    const pairingCode = consumeCurrentPairingCode();
+    res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+    return res.end(
+      JSON.stringify({
+        status: extraQrSession?.status || statusText,
+        qr: extraQrSession?.qr || latestQrDataUrl,
+        pairingCode,
+        sessions: listSavedNumbers(),
+      })
+    );
+  }
+  if (req.method === "POST" && req.url === "/api/qr") {
+    startExtraQrSession()
+      .then(() => {
+        if (!res.writableEnded) {
+          res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+          res.end(JSON.stringify({ ok: true }));
+        }
+      })
+      .catch((e) => {
+        if (!res.writableEnded) {
+          res.writeHead(500, { "Content-Type": "application/json; charset=utf-8" });
+          res.end(JSON.stringify({ error: e.message }));
+        }
+      });
+    return;
+  }
+  if (req.method === "POST" && req.url === "/api/pair") {
+    let body = "";
+    req.on("data", (ch) => (body += ch));
+    req.on("end", async () => {
+      try {
+        const clean = sanitizePhone(JSON.parse(body || "{}").phone);
+        if (clean.length < 7) {
+          res.writeHead(400, { "Content-Type": "application/json; charset=utf-8" });
+          return res.end(JSON.stringify({ error: "رقم غير صالح" }));
+        }
+
+        if (!pairLocks.get(clean) && sock && typeof sock.requestPairingCode === "function" && socketConnected && !hasValidCreds(MAIN_AUTH_DIR)) {
+          pairLocks.set(clean, true);
+          await new Promise((r) => setTimeout(r, 2500));
+          let rawCode;
+          try {
+            rawCode = await sock.requestPairingCode(clean);
+          } finally {
+            pairLocks.delete(clean);
+          }
+          const formattedCode = formatPairingCode(rawCode);
+          setPairingCodeValue(formattedCode, null);
+          statusText = "كود";
+          res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+          return res.end(JSON.stringify({ ok: true, code: formattedCode }));
+        }
+
+        const code = await startExtraNumberSession(clean);
+        res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+        return res.end(JSON.stringify({ ok: true, code, multiSession: true }));
+      } catch (e) {
+        if (!res.writableEnded) {
+          res.writeHead(500, { "Content-Type": "application/json; charset=utf-8" });
+          return res.end(JSON.stringify({ error: e.message }));
+        }
+      }
+    });
+    return;
+  }
+  res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
+  res.end(htmlPage);
+});
+
+server.listen(PORT, "0.0.0.0", () => {
+  console.log(`PAIR_WEB_RUNNING on http://0.0.0.0:${PORT}`);
+  initSocket().catch(() => {});
+  const extraSaved = listSavedNumbers().filter((s) => s.id !== "main" && /^\d{7,}$/.test(s.id));
+  extraSaved.forEach((s, idx) => {
+    setTimeout(() => {
+      spawnBotForSession(s.id, path.join(BASE_SESSIONS_DIR, s.id), { requireCreds: true });
+    }, 2500 * (idx + 1));
+  });
+});
