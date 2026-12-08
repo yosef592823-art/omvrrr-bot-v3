@@ -466,10 +466,12 @@ async function startExtraNumberSession(phone, _postPairRestarts = 0, _attempt = 
       if (activePhone === clean) clearPairingCodeValue();
       try {
         await saveCreds();
+        await new Promise((r) => setTimeout(r, 2500));
+        await saveCreds();
       } catch (_) {}
-      safeCloseSocket(extraSock);
+      spawnBotForSession(clean, dir, { requireCreds: true });
       setTimeout(() => {
-        spawnBotForSession(clean, dir, { requireCreds: true });
+        safeCloseSocket(extraSock);
       }, 1500);
       return;
     }
