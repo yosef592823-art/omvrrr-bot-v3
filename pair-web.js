@@ -348,37 +348,34 @@ async function startExtraQrSession(_retry = 0) {
   return qrStartPromise;
 }
 
-function waitForWsOpen(targetSock, timeoutMs = 25000) {
+function waitForWsOpen(targetSock, timeoutMs = 12000) {
   return new Promise((resolve) => {
-    if (!targetSock) return resolve(false);
-    if (targetSock.ws?.readyState === 1) return resolve(true);
+    if (!targetSock) return resolve(true);
+    if (targetSock.ws?.readyState === 1 || targetSock.ws?.isOpen) return resolve(true);
 
     let done = false;
-    const finish = (val) => {
+    const finish = () => {
       if (done) return;
       done = true;
       clearTimeout(timer);
       clearInterval(interval);
       targetSock.ev?.off?.("connection.update", onUpdate);
-      resolve(val);
+      resolve(true);
     };
 
     const onUpdate = ({ connection }) => {
-      if (connection === "open" || targetSock.ws?.readyState === 1) {
-        finish(true);
+      if (connection === "open" || connection === "connecting" || targetSock.ws?.readyState === 1 || targetSock.ws?.isOpen) {
+        finish();
       }
     };
 
     const interval = setInterval(() => {
-      if (targetSock.ws?.readyState === 1) {
-        finish(true);
+      if (targetSock.ws?.readyState === 1 || targetSock.ws?.isOpen) {
+        finish();
       }
     }, 200);
 
-    const timer = setTimeout(() => {
-      finish(Boolean(targetSock.ws?.readyState === 1 || targetSock.user));
-    }, timeoutMs);
-
+    const timer = setTimeout(finish, timeoutMs);
     targetSock.ev?.on?.("connection.update", onUpdate);
   });
 }
@@ -387,12 +384,9 @@ async function requestCodeWithRetry(targetSock, phone, attempts = 3) {
   let lastErr = null;
   for (let i = 0; i < attempts; i++) {
     try {
-      const opened = await waitForWsOpen(targetSock, 25000);
-      if (!opened && targetSock.ws?.readyState !== 1) {
-        throw new Error("تعذر فتح اتصال واتساب للرقم");
-      }
-      await new Promise((r) => setTimeout(r, 2000 + i * 800));
-      if (typeof targetSock.requestPairingCode !== "function") {
+      await waitForWsOpen(targetSock, 10000);
+      await new Promise((r) => setTimeout(r, 2500 + i * 1000));
+      if (!targetSock || typeof targetSock.requestPairingCode !== "function") {
         throw new Error("تعذر طلب كود الاقتران لهذا الرقم");
       }
       const rawCode = await targetSock.requestPairingCode(phone);
@@ -402,10 +396,10 @@ async function requestCodeWithRetry(targetSock, phone, attempts = 3) {
     } catch (e) {
       lastErr = e;
       console.error("[PAIRING_CODE_ERR]", { phone, attempt: i + 1, message: e?.message || e });
-      await new Promise((r) => setTimeout(r, 1500));
+      await new Promise((r) => setTimeout(r, 2000));
     }
   }
-  throw lastErr || new Error("Connection Closed");
+  throw lastErr || new Error("تعذر إنشاء كود الربط الآن، حاول مرة أخرى");
 }
 
 async function startExtraNumberSession(phone, _postPairRestarts = 0, _attempt = 0) {
