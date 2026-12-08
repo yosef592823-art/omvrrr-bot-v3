@@ -38,6 +38,7 @@ let lastMainExitAt = 0;
 
 let extraQrSession = null;
 let qrStartPromise = null;
+const pairLocks = new Map();
 const extraSessions = new Map();
 const extraBotProcesses = new Map();
 const extraLastExitAt = new Map();
@@ -384,7 +385,7 @@ async function requestCodeWithRetry(targetSock, phone, attempts = 3) {
   for (let i = 0; i < attempts; i++) {
     try {
       await waitForWsOpen(targetSock, 10000);
-      await new Promise((r) => setTimeout(r, 1200 + i * 500));
+      await new Promise((r) => setTimeout(r, 2500 + i * 700));
       if (typeof targetSock.requestPairingCode !== "function") {
         throw new Error("تعذر طلب كود الاقتران لهذا الرقم");
       }
@@ -902,13 +903,8 @@ const server = http.createServer((req, res) => {
           return res.end(JSON.stringify({ error: "رقم غير صالح" }));
         }
 
-        if (
-          sock &&
-          typeof sock.requestPairingCode === "function" &&
-          socketConnected &&
-          !hasValidCreds(MAIN_AUTH_DIR)
-        ) {
-          const rawCode = await sock.requestPairingCode(clean);
+        if (!pairLocks.get(clean) && sock && typeof sock.requestPairingCode === "function" && socketConnected && !hasValidCreds(MAIN_AUTH_DIR)) {
+          pairLocks.set(clean, true); await new Promise((r) => setTimeout(r, 2200)); let rawCode; try { rawCode = await sock.requestPairingCode(clean); } finally { pairLocks.delete(clean); }
           const formattedCode = formatPairingCode(rawCode);
           setPairingCodeValue(formattedCode, null);
           statusText = "كود";
