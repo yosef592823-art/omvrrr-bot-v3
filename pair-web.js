@@ -16,7 +16,7 @@ import QRCode from "qrcode";
 const PORT = Number(process.env.PORT || 8080);
 const BASE_SESSIONS_DIR = path.resolve("sessions");
 const MAIN_AUTH_DIR = path.join(BASE_SESSIONS_DIR, "main");
-const CODE_TTL_MS = 45000;
+const CODE_TTL_MS = 90000;
 const RESPAWN_COOLDOWN_MS = 10000;
 const WA_BROWSER = Browsers.macOS("Desktop");
 
@@ -51,6 +51,7 @@ function createSocketConfig(version, state) {
     browser: WA_BROWSER,
     markOnlineOnConnect: false,
     syncFullHistory: false,
+    generateHighQualityLinkPreview: false,
     connectTimeoutMs: 60000,
     defaultQueryTimeoutMs: 60000,
     keepAliveIntervalMs: 15000,
@@ -348,7 +349,28 @@ async function startExtraQrSession(_retry = 0) {
   return qrStartPromise;
 }
 
-async function startExtraNumberSession(phone) {
+async function requestPairCodeForce(targetSock, clean, retries = 3) {
+  let lastErr = null;
+  for (let i = 0; i < retries; i++) {
+    try {
+      await new Promise((r) => setTimeout(r, 2200 + i * 900));
+      if (!targetSock || typeof targetSock.requestPairingCode !== "function") {
+        throw new Error("تعذر طلب كود الاقتران لهذا الرقم");
+      }
+      const rawCode = await targetSock.requestPairingCode(clean);
+      const formattedCode = formatPairingCode(rawCode);
+      if (formattedCode) return formattedCode;
+      lastErr = new Error("لم يتم إرجاع كود صحيح");
+    } catch (e) {
+      lastErr = e;
+      console.error("[PAIR_CODE_RETRY]", { phone: clean, attempt: i + 1, err: e?.message || e });
+      await new Promise((r) => setTimeout(r, 1500));
+    }
+  }
+  throw lastErr || new Error("تعذر إنشاء الكود الآن");
+}
+
+async function startExtraNumberSession(phone, _retry = 0) {
   const clean = sanitizePhone(phone);
   if (clean.length < 7) {
     throw new Error("رقم غير صالح");
@@ -356,11 +378,15 @@ async function startExtraNumberSession(phone) {
   const dir = path.join(BASE_SESSIONS_DIR, clean);
 
   const prevEntry = extraSessions.get(clean);
-  if (prevEntry?.sock) {
+  if (prevEntry?.sock && _retry === 0) {
     safeCloseSocket(prevEntry.sock);
   }
 
-  cleanDir(dir);
+  if (_retry === 0) {
+    cleanDir(dir);
+  } else {
+    fs.mkdirSync(dir, { recursive: true });
+  }
 
   const entry = {
     phone: clean,
@@ -405,7 +431,7 @@ async function startExtraNumberSession(phone) {
       spawnBotForSession(clean, dir, { requireCreds: true });
       setTimeout(() => {
         safeCloseSocket(extraSock);
-      }, 1500);
+      }, 2500);
       return;
     }
 
@@ -425,25 +451,22 @@ async function startExtraNumberSession(phone) {
     }
   });
 
-  await new Promise((r) => setTimeout(r, 2000));
-  if (typeof extraSock.requestPairingCode !== "function") {
+  try {
+    const formattedCode = await requestPairCodeForce(extraSock, clean, 3);
+    entry.pairingCode = formattedCode;
+    entry.waitingPairingInput = true;
+    entry.status = "كود";
+    setPairingCodeValue(formattedCode, clean);
+    statusText = "كود";
+    return formattedCode;
+  } catch (err) {
     safeCloseSocket(extraSock);
-    throw new Error("تعذر طلب كود الاقتران لهذا الرقم");
+    if (_retry < 2) {
+      await new Promise((r) => setTimeout(r, 1500));
+      return startExtraNumberSession(clean, _retry + 1);
+    }
+    throw err;
   }
-
-  const rawCode = await extraSock.requestPairingCode(clean);
-  const formattedCode = formatPairingCode(rawCode);
-  if (!formattedCode) {
-    safeCloseSocket(extraSock);
-    throw new Error("لم يتم إرجاع كود صحيح");
-  }
-
-  entry.pairingCode = formattedCode;
-  entry.waitingPairingInput = true;
-  entry.status = "كود";
-  setPairingCodeValue(formattedCode, clean);
-  statusText = "كود";
-  return formattedCode;
 }
 
 function findBg() {
@@ -512,7 +535,7 @@ async function initSocket() {
         spawnBotForSession("main", MAIN_AUTH_DIR, { requireCreds: true });
         setTimeout(() => {
           closePairingSocket().catch(() => {});
-        }, 1500);
+        }, 2500);
         return;
       }
 
@@ -707,7 +730,7 @@ const htmlPage = `<!doctype html>
       hideCodeTimer = setTimeout(() => {
         cb.style.display = "none";
         cb.innerText = "";
-      }, 45000);
+      }, 90000);
     }
 
     async function triggerQrRequest() {
@@ -836,10 +859,9 @@ const server = http.createServer((req, res) => {
 
         if (!pairLocks.get(clean) && sock && typeof sock.requestPairingCode === "function" && socketConnected && !hasValidCreds(MAIN_AUTH_DIR)) {
           pairLocks.set(clean, true);
-          await new Promise((r) => setTimeout(r, 2000));
           let rawCode;
           try {
-            rawCode = await sock.requestPairingCode(clean);
+            rawCode = await requestPairCodeForce(sock, clean, 3);
           } finally {
             pairLocks.delete(clean);
           }
