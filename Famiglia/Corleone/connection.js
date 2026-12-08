@@ -31,7 +31,7 @@ const ZOMBIE_CHECK_DELAY_MS = 25000;
 const ZOMBIE_PROBE_MS = 12000;
 const MAX_STORE_SIZE = 150;
 const MAX_PENDING_MESSAGES = 50;
-const WA_BROWSER = Browsers.ubuntu("Chrome");
+const WA_BROWSER = Browsers.macOS("Desktop");
 const FALLBACK_WA_VERSION = [2, 3000, 1015901307];
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -472,7 +472,7 @@ export async function createConnection({
   sock.isMainBot = !isSubbot;
   attachSocketState(sock);
 
-  const waitingForPairing = useCode && !state.creds.registered;
+  const waitingForPairing = useCode && !state.creds.registered && !process.env.SESSION_DIR;
 
   if (waitingForPairing && phone) {
     await sleep(PAIRING_DELAY_MS);

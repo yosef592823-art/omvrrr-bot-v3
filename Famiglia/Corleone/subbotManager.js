@@ -1,3 +1,4 @@
+const pairingLocks = new Map();
 import fs from "fs";
 import path from "path";
 import { log } from "./logger.js";
@@ -118,9 +119,14 @@ export async function requestSubbotCode(id, phone, parentSock, replyJid) {
   });
   entry.sock = sock;
   if (sock && typeof sock.requestPairingCode === "function") {
-    await new Promise((r) => setTimeout(r, 1500));
-    const raw = await sock.requestPairingCode(cleanPhone);
-    pairingCode = String(raw || "").replace(/[^0-9A-Za-z]/g, "").match(/.{1,4}/g)?.join("-") || raw;
+    const prevLock = pairingLocks.get(cleanPhone) || Promise.resolve();
+    const runLock = prevLock.catch(() => {}).then(async () => {
+      await new Promise((r) => setTimeout(r, 1500));
+      const raw = await sock.requestPairingCode(cleanPhone);
+      pairingCode = String(raw || "").replace(/[^0-9A-Za-z]/g, "").match(/.{1,4}/g)?.join("-") || raw;
+    });
+    pairingLocks.set(cleanPhone, runLock);
+    await runLock;
   }
   if (!pairingCode) throw new Error("لم يتم إرجاع رمز اقتران من واتساب");
   return pairingCode;
