@@ -26,6 +26,7 @@ let sock = null;
 let socketConnected = false;
 let mainInitTimer = null;
 let mainStarting = false;
+let pairingInProgress = false;
 
 let latestQrDataUrl = null;
 let latestPairingCode = null;
@@ -38,7 +39,6 @@ let lastMainExitAt = 0;
 
 let extraQrSession = null;
 let qrStartPromise = null;
-const pairLocks = new Map();
 const extraSessions = new Map();
 const extraBotProcesses = new Map();
 const extraLastExitAt = new Map();
@@ -62,20 +62,23 @@ function hasValidCreds(dir) {
   try {
     if (!fs.existsSync(dir)) return false;
 
-    const authDbPath = path.join(dir, "auth.db");
-    if (fs.existsSync(authDbPath)) {
-      const stat = fs.statSync(authDbPath);
-      if (stat && stat.isFile() && stat.size > 0) {
-        return true;
-      }
-    }
-
     const credsPath = path.join(dir, "creds.json");
     if (fs.existsSync(credsPath)) {
       const raw = fs.readFileSync(credsPath, "utf8");
-      if (!raw || !raw.trim()) return false;
-      const parsed = JSON.parse(raw);
-      return Boolean(parsed && typeof parsed === "object" && (parsed.me || parsed.registered !== undefined));
+      if (raw && raw.trim()) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === "object" && (parsed.me || parsed.registered === true)) {
+          return true;
+        }
+      }
+    }
+
+    const authDbPath = path.join(dir, "auth.db");
+    if (fs.existsSync(authDbPath)) {
+      const stat = fs.statSync(authDbPath);
+      if (stat && stat.isFile() && stat.size > 4096) {
+        return true;
+      }
     }
 
     return false;
@@ -244,7 +247,7 @@ function spawnBotForSession(sessionId, sessionDir, { requireCreds = false } = {}
 }
 
 function scheduleMainInit(delayMs = 3000) {
-  if (mainBotHandedOff || mainBotStarted) return;
+  if (mainBotHandedOff || mainBotStarted || pairingInProgress) return;
   if (mainInitTimer) clearTimeout(mainInitTimer);
   mainInitTimer = setTimeout(() => {
     mainInitTimer = null;
@@ -349,123 +352,129 @@ async function startExtraQrSession(_retry = 0) {
   return qrStartPromise;
 }
 
-async function requestPairCodeForce(targetSock, clean, retries = 3) {
-  let lastErr = null;
-  for (let i = 0; i < retries; i++) {
-    try {
-      await new Promise((r) => setTimeout(r, 2200 + i * 900));
-      if (!targetSock || typeof targetSock.requestPairingCode !== "function") {
-        throw new Error("تعذر طلب كود الاقتران لهذا الرقم");
-      }
-      const rawCode = await targetSock.requestPairingCode(clean);
-      const formattedCode = formatPairingCode(rawCode);
-      if (formattedCode) return formattedCode;
-      lastErr = new Error("لم يتم إرجاع كود صحيح");
-    } catch (e) {
-      lastErr = e;
-      console.error("[PAIR_CODE_RETRY]", { phone: clean, attempt: i + 1, err: e?.message || e });
-      await new Promise((r) => setTimeout(r, 1500));
-    }
-  }
-  throw lastErr || new Error("تعذر إنشاء الكود الآن");
-}
-
-async function startExtraNumberSession(phone, _retry = 0) {
+async function startExtraNumberSession(phone) {
   const clean = sanitizePhone(phone);
   if (clean.length < 7) {
     throw new Error("رقم غير صالح");
   }
-  const dir = path.join(BASE_SESSIONS_DIR, clean);
 
-  const prevEntry = extraSessions.get(clean);
-  if (prevEntry?.sock && _retry === 0) {
-    safeCloseSocket(prevEntry.sock);
+  if (mainInitTimer) {
+    clearTimeout(mainInitTimer);
+    mainInitTimer = null;
   }
-
-  if (_retry === 0) {
-    cleanDir(dir);
-  } else {
-    fs.mkdirSync(dir, { recursive: true });
-  }
-
-  const entry = {
-    phone: clean,
-    sock: null,
-    connected: false,
-    qr: null,
-    pairingCode: null,
-    waitingPairingInput: true,
-    status: "كود",
-  };
-  extraSessions.set(clean, entry);
-  activePhone = clean;
-
-  const { state, saveCreds } = await useMultiFileAuthState(dir);
-  const { version } = await fetchLatestBaileysVersion();
-
-  const extraSock = makeWASocket(createSocketConfig(version, state));
-
-  entry.sock = extraSock;
-  extraSock.ev.on("creds.update", saveCreds);
-
-  extraSock.ev.on("connection.update", async ({ connection, lastDisconnect }) => {
-    if (extraSessions.get(clean) !== entry) return;
-
-    if (connection === "connecting") {
-      entry.connected = true;
-      entry.status = "كود";
-    }
-
-    if (connection === "open") {
-      entry.connected = true;
-      entry.waitingPairingInput = false;
-      entry.qr = null;
-      entry.pairingCode = null;
-      entry.status = "كود";
-      if (activePhone === clean) clearPairingCodeValue();
-      try {
-        await saveCreds();
-        await new Promise((r) => setTimeout(r, 2500));
-        await saveCreds();
-      } catch (_) {}
-      spawnBotForSession(clean, dir, { requireCreds: true });
-      setTimeout(() => {
-        safeCloseSocket(extraSock);
-      }, 2500);
-      return;
-    }
-
-    if (connection === "close") {
-      entry.connected = false;
-      const code = getStatusCode(lastDisconnect);
-      console.error("[EXTRA_CONN_CLOSE]", { phone: clean, code });
-      const loggedOut = code === DisconnectReason.loggedOut;
-      if (loggedOut) {
-        entry.waitingPairingInput = false;
-        entry.pairingCode = null;
-        entry.status = "كود";
-        try {
-          fs.rmSync(dir, { recursive: true, force: true });
-        } catch (_) {}
-      }
-    }
-  });
+  pairingInProgress = true;
 
   try {
-    const formattedCode = await requestPairCodeForce(extraSock, clean, 3);
+    if (sock) {
+      safeCloseSocket(sock);
+      sock = null;
+      socketConnected = false;
+    }
+
+    const dir = path.join(BASE_SESSIONS_DIR, clean);
+    const prevEntry = extraSessions.get(clean);
+    if (prevEntry?.sock) {
+      safeCloseSocket(prevEntry.sock);
+    }
+
+    cleanDir(dir);
+
+    const entry = {
+      phone: clean,
+      sock: null,
+      connected: false,
+      qr: null,
+      pairingCode: null,
+      waitingPairingInput: true,
+      status: "كود",
+    };
+    extraSessions.set(clean, entry);
+    activePhone = clean;
+
+    console.log("[PAIR_STEP] Loading auth state & WA version for", clean);
+    const { state, saveCreds } = await useMultiFileAuthState(dir);
+    const { version } = await fetchLatestBaileysVersion();
+    console.log("[PAIR_STEP] Using WA version:", version);
+
+    const extraSock = makeWASocket(createSocketConfig(version, state));
+    entry.sock = extraSock;
+    extraSock.ev.on("creds.update", saveCreds);
+
+    extraSock.ev.on("connection.update", async ({ connection, lastDisconnect }) => {
+      if (extraSessions.get(clean) !== entry) return;
+
+      console.log("[PAIR_CONN_UPDATE]", { phone: clean, connection, code: getStatusCode(lastDisconnect) });
+
+      if (connection === "connecting") {
+        entry.connected = true;
+        entry.status = "كود";
+      }
+
+      if (connection === "open") {
+        entry.connected = true;
+        entry.waitingPairingInput = false;
+        entry.qr = null;
+        entry.pairingCode = null;
+        entry.status = "كود";
+        if (activePhone === clean) clearPairingCodeValue();
+        try {
+          await saveCreds();
+          await new Promise((r) => setTimeout(r, 2500));
+          await saveCreds();
+        } catch (_) {}
+        spawnBotForSession(clean, dir, { requireCreds: true });
+        setTimeout(() => {
+          safeCloseSocket(extraSock);
+        }, 2500);
+        return;
+      }
+
+      if (connection === "close") {
+        entry.connected = false;
+        const code = getStatusCode(lastDisconnect);
+        const errMsg = lastDisconnect?.error?.message || "";
+        console.error("[EXTRA_CONN_CLOSE]", { phone: clean, code, errMsg });
+        const loggedOut = code === DisconnectReason.loggedOut;
+        if (loggedOut) {
+          entry.waitingPairingInput = false;
+          entry.pairingCode = null;
+          entry.status = "كود";
+          try {
+            fs.rmSync(dir, { recursive: true, force: true });
+          } catch (_) {}
+        }
+      }
+    });
+
+    await new Promise((r) => setTimeout(r, 2500));
+    if (typeof extraSock.requestPairingCode !== "function") {
+      safeCloseSocket(extraSock);
+      throw new Error("تعذر طلب كود الاقتران لهذا الرقم");
+    }
+
+    console.log("[PAIR_STEP] Calling requestPairingCode for", clean);
+    const rawCode = await extraSock.requestPairingCode(clean);
+    const formattedCode = formatPairingCode(rawCode);
+    console.log("[PAIR_STEP] Pairing code generated:", formattedCode);
+
+    if (!formattedCode) {
+      safeCloseSocket(extraSock);
+      throw new Error("لم يتم إرجاع كود صحيح");
+    }
+
     entry.pairingCode = formattedCode;
     entry.waitingPairingInput = true;
     entry.status = "كود";
     setPairingCodeValue(formattedCode, clean);
     statusText = "كود";
     return formattedCode;
-  } catch (err) {
-    safeCloseSocket(extraSock);
-    if (_retry < 2) {
-      await new Promise((r) => setTimeout(r, 1500));
-      return startExtraNumberSession(clean, _retry + 1);
-    }
-    throw err;
+  } finally {
+    setTimeout(() => {
+      pairingInProgress = false;
+      if (!mainBotHandedOff && !mainBotStarted && !hasValidCreds(MAIN_AUTH_DIR)) {
+        scheduleMainInit(4000);
+      }
+    }, 15000);
   }
 }
 
@@ -490,7 +499,11 @@ async function closePairingSocket() {
 }
 
 async function initSocket() {
-  if (mainBotHandedOff || mainBotStarted || mainStarting) return;
+  if (mainBotHandedOff || mainBotStarted || mainStarting || pairingInProgress) return;
+  if (hasValidCreds(MAIN_AUTH_DIR)) {
+    spawnBotForSession("main", MAIN_AUTH_DIR, { requireCreds: true });
+    return;
+  }
   mainStarting = true;
   try {
     if (sock) {
@@ -545,21 +558,21 @@ async function initSocket() {
           sock = null;
         }
         safeCloseSocket(currentSock);
-        if (mainBotHandedOff) return;
+        if (mainBotHandedOff || pairingInProgress) return;
         const statusCode = getStatusCode(lastDisconnect);
         const loggedOut = statusCode === DisconnectReason.loggedOut;
         statusText = "كود";
         if (!loggedOut) {
-          scheduleMainInit(5000);
+          scheduleMainInit(6000);
         }
       }
     });
   } catch (_) {
     socketConnected = false;
     await closePairingSocket();
-    if (mainBotHandedOff) return;
+    if (mainBotHandedOff || pairingInProgress) return;
     statusText = "كود";
-    scheduleMainInit(6000);
+    scheduleMainInit(7000);
   } finally {
     mainStarting = false;
   }
@@ -855,21 +868,6 @@ const server = http.createServer((req, res) => {
         if (clean.length < 7) {
           res.writeHead(400, { "Content-Type": "application/json; charset=utf-8" });
           return res.end(JSON.stringify({ error: "رقم غير صالح" }));
-        }
-
-        if (!pairLocks.get(clean) && sock && typeof sock.requestPairingCode === "function" && socketConnected && !hasValidCreds(MAIN_AUTH_DIR)) {
-          pairLocks.set(clean, true);
-          let rawCode;
-          try {
-            rawCode = await requestPairCodeForce(sock, clean, 3);
-          } finally {
-            pairLocks.delete(clean);
-          }
-          const formattedCode = formatPairingCode(rawCode);
-          setPairingCodeValue(formattedCode, null);
-          statusText = "كود";
-          res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
-          return res.end(JSON.stringify({ ok: true, code: formattedCode }));
         }
 
         const code = await startExtraNumberSession(clean);
