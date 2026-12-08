@@ -348,61 +348,7 @@ async function startExtraQrSession(_retry = 0) {
   return qrStartPromise;
 }
 
-function waitForWsOpen(targetSock, timeoutMs = 12000) {
-  return new Promise((resolve) => {
-    if (!targetSock) return resolve(true);
-    if (targetSock.ws?.readyState === 1 || targetSock.ws?.isOpen) return resolve(true);
-
-    let done = false;
-    const finish = () => {
-      if (done) return;
-      done = true;
-      clearTimeout(timer);
-      clearInterval(interval);
-      targetSock.ev?.off?.("connection.update", onUpdate);
-      resolve(true);
-    };
-
-    const onUpdate = ({ connection }) => {
-      if (connection === "open" || connection === "connecting" || targetSock.ws?.readyState === 1 || targetSock.ws?.isOpen) {
-        finish();
-      }
-    };
-
-    const interval = setInterval(() => {
-      if (targetSock.ws?.readyState === 1 || targetSock.ws?.isOpen) {
-        finish();
-      }
-    }, 200);
-
-    const timer = setTimeout(finish, timeoutMs);
-    targetSock.ev?.on?.("connection.update", onUpdate);
-  });
-}
-
-async function requestCodeWithRetry(targetSock, phone, attempts = 3) {
-  let lastErr = null;
-  for (let i = 0; i < attempts; i++) {
-    try {
-      await waitForWsOpen(targetSock, 10000);
-      await new Promise((r) => setTimeout(r, 2500 + i * 1000));
-      if (!targetSock || typeof targetSock.requestPairingCode !== "function") {
-        throw new Error("تعذر طلب كود الاقتران لهذا الرقم");
-      }
-      const rawCode = await targetSock.requestPairingCode(phone);
-      const formattedCode = formatPairingCode(rawCode);
-      if (formattedCode) return formattedCode;
-      lastErr = new Error("لم يتم إرجاع كود صحيح");
-    } catch (e) {
-      lastErr = e;
-      console.error("[PAIRING_CODE_ERR]", { phone, attempt: i + 1, message: e?.message || e });
-      await new Promise((r) => setTimeout(r, 2000));
-    }
-  }
-  throw lastErr || new Error("تعذر إنشاء كود الربط الآن، حاول مرة أخرى");
-}
-
-async function startExtraNumberSession(phone, _postPairRestarts = 0, _attempt = 0) {
+async function startExtraNumberSession(phone) {
   const clean = sanitizePhone(phone);
   if (clean.length < 7) {
     throw new Error("رقم غير صالح");
@@ -410,15 +356,11 @@ async function startExtraNumberSession(phone, _postPairRestarts = 0, _attempt = 
   const dir = path.join(BASE_SESSIONS_DIR, clean);
 
   const prevEntry = extraSessions.get(clean);
-  if (prevEntry?.sock && _postPairRestarts === 0 && _attempt === 0) {
+  if (prevEntry?.sock) {
     safeCloseSocket(prevEntry.sock);
   }
 
-  if (_postPairRestarts === 0 && _attempt === 0) {
-    cleanDir(dir);
-  } else {
-    fs.mkdirSync(dir, { recursive: true });
-  }
+  cleanDir(dir);
 
   const entry = {
     phone: clean,
@@ -426,7 +368,7 @@ async function startExtraNumberSession(phone, _postPairRestarts = 0, _attempt = 
     connected: false,
     qr: null,
     pairingCode: null,
-    waitingPairingInput: _postPairRestarts === 0,
+    waitingPairingInput: true,
     status: "كود",
   };
   extraSessions.set(clean, entry);
@@ -440,21 +382,14 @@ async function startExtraNumberSession(phone, _postPairRestarts = 0, _attempt = 
   entry.sock = extraSock;
   extraSock.ev.on("creds.update", saveCreds);
 
-  let earlyClose = false;
-  extraSock.ev.on("connection.update", async ({ connection, lastDisconnect, qr }) => {
+  extraSock.ev.on("connection.update", async ({ connection, lastDisconnect }) => {
     if (extraSessions.get(clean) !== entry) return;
 
     if (connection === "connecting") {
       entry.connected = true;
       entry.status = "كود";
     }
-    if (qr && _postPairRestarts === 0) {
-      entry.connected = true;
-      entry.qr = await QRCode.toDataURL(qr);
-      if (!entry.pairingCode) {
-        entry.status = "باركود";
-      }
-    }
+
     if (connection === "open") {
       entry.connected = true;
       entry.waitingPairingInput = false;
@@ -473,49 +408,42 @@ async function startExtraNumberSession(phone, _postPairRestarts = 0, _attempt = 
       }, 1500);
       return;
     }
+
     if (connection === "close") {
       entry.connected = false;
-      earlyClose = true;
       const code = getStatusCode(lastDisconnect);
-      console.error("[EXTRA_CONN_CLOSE]", { phone: clean, code, postPairRestarts: _postPairRestarts });
+      console.error("[EXTRA_CONN_CLOSE]", { phone: clean, code });
       const loggedOut = code === DisconnectReason.loggedOut;
       if (loggedOut) {
         entry.waitingPairingInput = false;
         entry.pairingCode = null;
         entry.status = "كود";
-        return;
-      }
-
-      if (code === 515 && _postPairRestarts < 2) {
-        setTimeout(() => {
-          if (extraSessions.get(clean) === entry) {
-            startExtraNumberSession(clean, _postPairRestarts + 1, 0).catch(() => {});
-          }
-        }, 2000);
+        try {
+          fs.rmSync(dir, { recursive: true, force: true });
+        } catch (_) {}
       }
     }
   });
 
-  if (_postPairRestarts > 0) {
-    return "";
+  await new Promise((r) => setTimeout(r, 2000));
+  if (typeof extraSock.requestPairingCode !== "function") {
+    safeCloseSocket(extraSock);
+    throw new Error("تعذر طلب كود الاقتران لهذا الرقم");
   }
 
-  try {
-    const formattedCode = await requestCodeWithRetry(extraSock, clean, 3);
-    entry.pairingCode = formattedCode;
-    entry.waitingPairingInput = true;
-    entry.status = "كود";
-    setPairingCodeValue(formattedCode, clean);
-    statusText = "كود";
-    return formattedCode;
-  } catch (err) {
+  const rawCode = await extraSock.requestPairingCode(clean);
+  const formattedCode = formatPairingCode(rawCode);
+  if (!formattedCode) {
     safeCloseSocket(extraSock);
-    if (_attempt < 1 && (earlyClose || /closed|connection|timeout/i.test(String(err?.message || "")))) {
-      await new Promise((r) => setTimeout(r, 2000));
-      return startExtraNumberSession(clean, 0, _attempt + 1);
-    }
-    throw err;
+    throw new Error("لم يتم إرجاع كود صحيح");
   }
+
+  entry.pairingCode = formattedCode;
+  entry.waitingPairingInput = true;
+  entry.status = "كود";
+  setPairingCodeValue(formattedCode, clean);
+  statusText = "كود";
+  return formattedCode;
 }
 
 function findBg() {
@@ -908,7 +836,7 @@ const server = http.createServer((req, res) => {
 
         if (!pairLocks.get(clean) && sock && typeof sock.requestPairingCode === "function" && socketConnected && !hasValidCreds(MAIN_AUTH_DIR)) {
           pairLocks.set(clean, true);
-          await new Promise((r) => setTimeout(r, 2500));
+          await new Promise((r) => setTimeout(r, 2000));
           let rawCode;
           try {
             rawCode = await sock.requestPairingCode(clean);
