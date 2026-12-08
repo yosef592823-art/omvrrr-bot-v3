@@ -16,9 +16,9 @@ import QRCode from "qrcode";
 const PORT = Number(process.env.PORT || 8080);
 const BASE_SESSIONS_DIR = path.resolve("sessions");
 const MAIN_AUTH_DIR = path.join(BASE_SESSIONS_DIR, "main");
-const CODE_TTL_MS = 20000;
+const CODE_TTL_MS = 45000;
 const RESPAWN_COOLDOWN_MS = 10000;
-const WA_BROWSER = Browsers.macOS("Desktop");
+const WA_BROWSER = Browsers.ubuntu("Chrome");
 
 fs.mkdirSync(MAIN_AUTH_DIR, { recursive: true });
 
@@ -51,7 +51,8 @@ function createSocketConfig(version, state) {
     browser: WA_BROWSER,
     markOnlineOnConnect: false,
     syncFullHistory: false,
-    connectTimeoutMs: 25000,
+    connectTimeoutMs: 60000,
+    defaultQueryTimeoutMs: 60000,
     keepAliveIntervalMs: 15000,
   };
 }
@@ -347,13 +348,12 @@ async function startExtraQrSession(_retry = 0) {
   return qrStartPromise;
 }
 
-function waitForWsOpen(targetSock, timeoutMs = 10000) {
+function waitForWsOpen(targetSock, timeoutMs = 15000) {
   return new Promise((resolve) => {
     if (!targetSock) return resolve(false);
     if (targetSock.ws?.readyState === 1) return resolve(true);
 
     let done = false;
-    let closedEarly = false;
     const finish = (val) => {
       if (done) return;
       done = true;
@@ -366,8 +366,6 @@ function waitForWsOpen(targetSock, timeoutMs = 10000) {
     const onUpdate = ({ connection }) => {
       if (connection === "open" || targetSock.ws?.readyState === 1) {
         finish(true);
-      } else if (connection === "close" && !closedEarly) {
-        closedEarly = true;
       }
     };
 
@@ -382,12 +380,15 @@ function waitForWsOpen(targetSock, timeoutMs = 10000) {
   });
 }
 
-async function requestCodeWithRetry(targetSock, phone, attempts = 3) {
+async function requestCodeWithRetry(targetSock, phone, attempts = 2) {
   let lastErr = null;
   for (let i = 0; i < attempts; i++) {
     try {
-      await waitForWsOpen(targetSock, 10000);
-      await new Promise((r) => setTimeout(r, 2500 + i * 700));
+      const opened = await waitForWsOpen(targetSock, 15000);
+      if (!opened) {
+        throw new Error("تعذر فتح اتصال واتساب للرقم");
+      }
+      await new Promise((r) => setTimeout(r, 3000 + i * 1000));
       if (typeof targetSock.requestPairingCode !== "function") {
         throw new Error("تعذر طلب كود الاقتران لهذا الرقم");
       }
@@ -397,10 +398,7 @@ async function requestCodeWithRetry(targetSock, phone, attempts = 3) {
       lastErr = new Error("لم يتم إرجاع كود صحيح");
     } catch (e) {
       lastErr = e;
-      const msg = String(e?.message || "").toLowerCase();
-      if (!msg.includes("closed") && !msg.includes("connection") && i >= 1) {
-        break;
-      }
+      console.error("[PAIRING_CODE_ERR]", { phone, attempt: i + 1, message: e?.message || e });
     }
   }
   throw lastErr || new Error("Connection Closed");
@@ -414,11 +412,11 @@ async function startExtraNumberSession(phone, _postPairRestarts = 0, _attempt = 
   const dir = path.join(BASE_SESSIONS_DIR, clean);
 
   const prevEntry = extraSessions.get(clean);
-  if (prevEntry?.sock) {
+  if (prevEntry?.sock && _postPairRestarts === 0 && _attempt === 0) {
     safeCloseSocket(prevEntry.sock);
   }
 
-  if (_postPairRestarts === 0) {
+  if (_postPairRestarts === 0 && _attempt === 0) {
     cleanDir(dir);
   } else {
     fs.mkdirSync(dir, { recursive: true });
@@ -481,6 +479,7 @@ async function startExtraNumberSession(phone, _postPairRestarts = 0, _attempt = 
       entry.connected = false;
       earlyClose = true;
       const code = getStatusCode(lastDisconnect);
+      console.error("[EXTRA_CONN_CLOSE]", { phone: clean, code, postPairRestarts: _postPairRestarts });
       const loggedOut = code === DisconnectReason.loggedOut;
       if (loggedOut) {
         entry.waitingPairingInput = false;
@@ -494,7 +493,7 @@ async function startExtraNumberSession(phone, _postPairRestarts = 0, _attempt = 
           if (extraSessions.get(clean) === entry) {
             startExtraNumberSession(clean, _postPairRestarts + 1, 0).catch(() => {});
           }
-        }, 1500);
+        }, 2000);
       }
     }
   });
@@ -504,7 +503,7 @@ async function startExtraNumberSession(phone, _postPairRestarts = 0, _attempt = 
   }
 
   try {
-    const formattedCode = await requestCodeWithRetry(extraSock, clean, 3);
+    const formattedCode = await requestCodeWithRetry(extraSock, clean, 2);
     entry.pairingCode = formattedCode;
     entry.waitingPairingInput = true;
     entry.status = "كود";
@@ -513,8 +512,8 @@ async function startExtraNumberSession(phone, _postPairRestarts = 0, _attempt = 
     return formattedCode;
   } catch (err) {
     safeCloseSocket(extraSock);
-    if (_attempt < 2 && (earlyClose || /closed|connection|timeout/i.test(String(err?.message || "")))) {
-      await new Promise((r) => setTimeout(r, 1500));
+    if (_attempt < 1 && (earlyClose || /closed|connection|timeout/i.test(String(err?.message || "")))) {
+      await new Promise((r) => setTimeout(r, 2000));
       return startExtraNumberSession(clean, 0, _attempt + 1);
     }
     throw err;
@@ -782,7 +781,7 @@ const htmlPage = `<!doctype html>
       hideCodeTimer = setTimeout(() => {
         cb.style.display = "none";
         cb.innerText = "";
-      }, 20000);
+      }, 45000);
     }
 
     async function triggerQrRequest() {
@@ -911,7 +910,7 @@ const server = http.createServer((req, res) => {
 
         if (!pairLocks.get(clean) && sock && typeof sock.requestPairingCode === "function" && socketConnected && !hasValidCreds(MAIN_AUTH_DIR)) {
           pairLocks.set(clean, true);
-          await new Promise((r) => setTimeout(r, 2200));
+          await new Promise((r) => setTimeout(r, 2500));
           let rawCode;
           try {
             rawCode = await sock.requestPairingCode(clean);
