@@ -14,7 +14,7 @@ const cooldowns = new Map();
 const activePairings = new Map();
 const WA_BROWSER = Browsers.ubuntu("Chrome");
 const SOCKET_LOGGER = pino({ level: "silent" });
-const CODE_TTL_MS = 65000;
+const CODE_TTL_MS = 90000;
 
 function normalizePhone(raw) {
   let d = String(raw || "").replace(/\D/g, "");
@@ -266,7 +266,7 @@ export default {
 
     if (!phone || phone.length < 8) {
       return await reply({
-        text: "⚠️ اكتب رقمك مع رمز الدولة هكذا:\n.كود 201012345678",
+        text: "⚠️ لم أستطع اكتشاف رقمك تلقائياً.\n\nاكتب رقمك مع رمز الدولة هكذا: *.كود 201279140557*",
       });
     }
 
@@ -275,19 +275,23 @@ export default {
       const restante = Math.ceil((60000 - diff) / 1000);
       if (diff < 60000) {
         return await reply({
-          text: `⏳ انتظر ${restante} ثانية قبل طلب كود آخر لهذا الرقم.`,
+          text: "🌾 طلبت كوداً مؤخراً لهذا الرقم.\nانتظر *" + restante + " ثانية* قبل طلب آخر.",
         });
       }
     }
 
     cooldowns.set(phone, Date.now());
-
     await reply({
       text:
-        "⚔️ *ربط بوت رئيسي*\n" +
-        "1. افتح واتساب ← الأجهزة المرتبطة ← ربط جهاز ← الربط برقم الهاتف\n" +
-        "2. الكود هيوصلك في رسالة لوحده للنسخ (صالح 65 ثانية)\n" +
-        "⏳ جاري توليد الكود...",
+        "⚔️ *ربط بوت أساسي*\n\n" +
+        "📋 *التعليمات:*\n" +
+        " ✦ افتح واتساب على هاتفك\n" +
+        " ✦ اذهب إلى *الأجهزة المرتبطة*\n" +
+        " ✦ اضغط *ربط جهاز*\n" +
+        " ✦ اضغط *الربط برقم الهاتف*\n" +
+        " ✦ أدخل الكود الذي سيصلك الآن\n" +
+        " ✦ لديك *60 ثانية* قبل انتهاء صلاحيته\n\n" +
+        "⏳ _جاري توليد الكود..._",
     });
 
     try {
@@ -301,7 +305,7 @@ export default {
       try {
         await react("❌");
       } catch (_) {}
-      await reply({ text: `❌ ${e?.message || "تعذر توليد الكود"}` });
+      await reply({ text: "❌ خطأ في توليد الكود:\n" + (e?.message || "تعذر توليد الكود") });
     }
   },
 };
