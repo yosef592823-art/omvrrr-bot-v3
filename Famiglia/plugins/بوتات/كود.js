@@ -8,13 +8,15 @@ import makeWASocket, {
 import pino from "pino";
 import path from "path";
 import fs from "fs";
-import { spawn } from "child_process";
 
 const cooldowns = new Map();
 const activePairings = new Map();
 const WA_BROWSER = Browsers.ubuntu("Chrome");
 const SOCKET_LOGGER = pino({ level: "silent" });
 const CODE_TTL_MS = 90000;
+const BASE_SESSIONS_DIR = process.env.SESSIONS_ROOT
+  ? path.resolve(process.env.SESSIONS_ROOT)
+  : path.resolve("sessions");
 
 function normalizePhone(raw) {
   let d = String(raw || "").replace(/\D/g, "");
@@ -105,21 +107,28 @@ function closeSockSafely(targetSock) {
   } catch (_) {}
 }
 
-function spawnMainBotProcess(phone, sessionDir) {
-  const indexPath = path.resolve("index.js");
-  if (!fs.existsSync(indexPath)) return;
-  const child = spawn(process.execPath, [indexPath], {
-    stdio: "inherit",
-    detached: true,
-    env: {
-      ...process.env,
-      SESSION_ID: phone,
-      SESSION_DIR: sessionDir,
-      PHONE_NUMBER: phone,
-    },
-    cwd: process.cwd(),
-  });
-  child.unref();
+async function waitForSocketReady(targetSock, timeoutMs = 15000) {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    const ws = targetSock?.ws;
+    if (ws && (ws.readyState === 1 || ws.isOpen)) {
+      await new Promise((r) => setTimeout(r, 1200));
+      return true;
+    }
+    await new Promise((r) => setTimeout(r, 300));
+  }
+  return false;
+}
+
+function hasCreds(dir) {
+  try {
+    return (
+      fs.existsSync(path.join(dir, "creds.json")) ||
+      (fs.existsSync(path.join(dir, "auth.db")) && fs.statSync(path.join(dir, "auth.db")).size > 4096)
+    );
+  } catch (_) {
+    return false;
+  }
 }
 
 async function attachPairingSocket(phone, sessionDir, stateObj, attempt = 0, requestCode = false) {
@@ -155,8 +164,7 @@ async function attachPairingSocket(phone, sessionDir, stateObj, attempt = 0, req
         await new Promise((r) => setTimeout(r, 2000));
         await saveCreds();
       } catch (_) {}
-      closeSockSafely(pairSock);
-      setTimeout(() => spawnMainBotProcess(phone, sessionDir), 1500);
+      setTimeout(() => closeSockSafely(pairSock), 2000);
       return;
     }
 
@@ -175,17 +183,17 @@ async function attachPairingSocket(phone, sessionDir, stateObj, attempt = 0, req
       }
 
       const needsRestart = code === DisconnectReason.restartRequired || code === 515;
-      if (needsRestart && attempt < 3 && !stateObj.closed) {
+      if (needsRestart && attempt < 3 && !stateObj.closed && !stateObj.codeRequested) {
         setTimeout(() => {
           if (stateObj.closed) return;
           attachPairingSocket(phone, sessionDir, stateObj, attempt + 1, false).catch(() => {});
-        }, 1500);
+        }, 1800);
       }
     }
   });
 
   if (requestCode) {
-    await new Promise((r) => setTimeout(r, 3000));
+    await waitForSocketReady(pairSock, 15000);
     if (typeof pairSock.requestPairingCode !== "function") {
       stateObj.closed = true;
       clearTimeout(stateObj.timer);
@@ -194,6 +202,7 @@ async function attachPairingSocket(phone, sessionDir, stateObj, attempt = 0, req
       throw new Error("تعذر طلب رمز الاقتران لهذا الرقم.");
     }
 
+    stateObj.codeRequested = true;
     const raw = await pairSock.requestPairingCode(phone);
     const cleanCode = String(raw || "").replace(/[^0-9A-Za-z]/g, "").toUpperCase();
     if (!cleanCode) {
@@ -210,19 +219,21 @@ async function attachPairingSocket(phone, sessionDir, stateObj, attempt = 0, req
 }
 
 async function generateMainPairingCode(phone) {
-  if (activePairings.has(phone)) {
-    throw new Error("يوجد طلب ربط جارٍ لهذا الرقم بالفعل، انتظر قليلاً.");
+  const existing = activePairings.get(phone);
+  if (existing && !existing.closed && existing.code) {
+    return existing.code;
   }
 
-  const sessionDir = path.resolve("sessions", phone);
-  try {
-    fs.rmSync(sessionDir, { recursive: true, force: true });
-  } catch (_) {}
-  fs.mkdirSync(sessionDir, { recursive: true });
+  const sessionDir = path.join(BASE_SESSIONS_DIR, phone);
+  if (!hasCreds(sessionDir)) {
+    fs.mkdirSync(sessionDir, { recursive: true });
+  }
 
   const stateObj = {
     sock: null,
     closed: false,
+    codeRequested: false,
+    code: null,
     timer: null,
   };
   activePairings.set(phone, stateObj);
@@ -236,7 +247,9 @@ async function generateMainPairingCode(phone) {
   }, CODE_TTL_MS);
 
   try {
-    return await attachPairingSocket(phone, sessionDir, stateObj, 0, true);
+    const code = await attachPairingSocket(phone, sessionDir, stateObj, 0, true);
+    stateObj.code = code;
+    return code;
   } catch (e) {
     stateObj.closed = true;
     clearTimeout(stateObj.timer);
