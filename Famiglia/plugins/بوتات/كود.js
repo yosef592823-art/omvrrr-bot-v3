@@ -35,6 +35,7 @@ function extractPhoneFromJid(jid) {
 async function resolveSenderPhone({ sock, from, sender, senderNum, msg, resolveLid }) {
   const directNum = normalizePhone(senderNum);
   if (directNum) return directNum;
+
   const candidates = [
     sender,
     msg?.key?.participant,
@@ -49,9 +50,11 @@ async function resolveSenderPhone({ sock, from, sender, senderNum, msg, resolveL
     const direct = extractPhoneFromJid(cand);
     if (direct) return normalizePhone(direct);
   }
+
   for (const cand of candidates) {
     const norm = jidNormalizedUser(String(cand));
     if (!norm.endsWith("@lid")) continue;
+
     if (typeof resolveLid === "function") {
       try {
         const resolved = await Promise.race([
@@ -62,6 +65,7 @@ async function resolveSenderPhone({ sock, from, sender, senderNum, msg, resolveL
         if (fromResolved) return normalizePhone(fromResolved);
       } catch (_) {}
     }
+
     const lidMapping = sock?.signalRepository?.lidMapping;
     if (lidMapping && typeof lidMapping.getPNForLID === "function") {
       try {
@@ -74,6 +78,7 @@ async function resolveSenderPhone({ sock, from, sender, senderNum, msg, resolveL
       } catch (_) {}
     }
   }
+
   return "";
 }
 
@@ -191,15 +196,14 @@ async function attachPairingSocket(phone, sessionDir, stateObj, attempt = 0, req
 
     const raw = await pairSock.requestPairingCode(phone);
     const cleanCode = String(raw || "").replace(/[^0-9A-Za-z]/g, "").toUpperCase();
-    const formatted = cleanCode.match(/.{1,4}/g)?.join("-") || cleanCode;
-    if (!formatted) {
+    if (!cleanCode) {
       stateObj.closed = true;
       clearTimeout(stateObj.timer);
       activePairings.delete(phone);
       closeSockSafely(pairSock);
       throw new Error("لم يتم إرجاع رمز اقتران من واتساب.");
     }
-    return formatted;
+    return cleanCode;
   }
 
   return null;
@@ -244,7 +248,7 @@ async function generateMainPairingCode(phone) {
 
 export default {
   name: ["كود", "بوت"],
-  description: "يربط رقمك كبوت أساسي مثل الموقع",
+  description: "يربط رقم أي مستخدم كبوت رئيسي مثل الموقع",
   category: "البوتات الأساسية",
   ownerOnly: false,
   async run({ sock, from, sender, senderNum, react, reply, msg, resolveLid, args }) {
@@ -252,15 +256,17 @@ export default {
       await react("🔑");
     } catch (_) {}
 
-    let phone = await resolveSenderPhone({ sock, from, sender, senderNum, msg, resolveLid });
+    let phone = "";
     if (args?.[0]) {
-      const manual = normalizePhone(args[0]);
-      if (manual) phone = manual;
+      phone = normalizePhone(args.join(""));
+    }
+    if (!phone) {
+      phone = await resolveSenderPhone({ sock, from, sender, senderNum, msg, resolveLid });
     }
 
     if (!phone || phone.length < 8) {
       return await reply({
-        text: "⚠️ لم أستطع اكتشاف رقمك تلقائياً.\n\nاكتب رقمك مع رمز الدولة هكذا: *.كود 201279140557*",
+        text: "⚠️ اكتب رقمك مع رمز الدولة هكذا:\n.كود 201012345678",
       });
     }
 
@@ -269,28 +275,24 @@ export default {
       const restante = Math.ceil((60000 - diff) / 1000);
       if (diff < 60000) {
         return await reply({
-          text: `🌾 طلبت كوداً مؤخراً لهذا الرقم.\nانتظر *${restante} ثانية* قبل طلب آخر.`,
+          text: `⏳ انتظر ${restante} ثانية قبل طلب كود آخر لهذا الرقم.`,
         });
       }
     }
 
     cooldowns.set(phone, Date.now());
+
     await reply({
       text:
-        "⚔️ *ربط بوت أساسي*\n\n" +
-        "📋 *التعليمات:*\n" +
-        " ✦ افتح واتساب على هاتفك\n" +
-        " ✦ اذهب إلى *الأجهزة المرتبطة*\n" +
-        " ✦ اضغط *ربط جهاز*\n" +
-        " ✦ اضغط *الربط برقم الهاتف*\n" +
-        " ✦ أدخل الكود الذي سيصلك الآن\n" +
-        " ✦ لديك *65 ثانية* قبل انتهاء صلاحيته\n\n" +
-        "⏳ _جاري توليد الكود..._",
+        "⚔️ *ربط بوت رئيسي*\n" +
+        "1. افتح واتساب ← الأجهزة المرتبطة ← ربط جهاز ← الربط برقم الهاتف\n" +
+        "2. الكود هيوصلك في رسالة لوحده للنسخ (صالح 65 ثانية)\n" +
+        "⏳ جاري توليد الكود...",
     });
 
     try {
       const code = await generateMainPairingCode(phone);
-      await sock.sendMessage(from, { text: `🔑 رمز الربط: *${code}*` });
+      await sock.sendMessage(from, { text: code });
       try {
         await react("✅");
       } catch (_) {}
@@ -299,7 +301,7 @@ export default {
       try {
         await react("❌");
       } catch (_) {}
-      await reply({ text: "❌ خطأ في توليد الكود:\n" + (e?.message || "تعذر توليد الكود") });
+      await reply({ text: `❌ ${e?.message || "تعذر توليد الكود"}` });
     }
   },
 };
