@@ -5,6 +5,7 @@ import http from "http";
 import fs from "fs";
 import path from "path";
 import { spawn } from "child_process";
+import pino from "pino";
 import makeWASocket, {
   useMultiFileAuthState,
   fetchLatestBaileysVersion,
@@ -18,7 +19,8 @@ const BASE_SESSIONS_DIR = path.resolve("sessions");
 const MAIN_AUTH_DIR = path.join(BASE_SESSIONS_DIR, "main");
 const CODE_TTL_MS = 90000;
 const RESPAWN_COOLDOWN_MS = 10000;
-const WA_BROWSER = Browsers.macOS("Desktop");
+const WA_BROWSER = Browsers.ubuntu("Chrome");
+const SOCKET_LOGGER = pino({ level: "silent" });
 
 fs.mkdirSync(MAIN_AUTH_DIR, { recursive: true });
 
@@ -47,6 +49,7 @@ function createSocketConfig(version, state) {
   return {
     version,
     auth: state,
+    logger: SOCKET_LOGGER,
     printQRInTerminal: false,
     browser: WA_BROWSER,
     markOnlineOnConnect: false,
@@ -403,7 +406,9 @@ async function startExtraNumberSession(phone) {
     extraSock.ev.on("connection.update", async ({ connection, lastDisconnect }) => {
       if (extraSessions.get(clean) !== entry) return;
 
-      console.log("[PAIR_CONN_UPDATE]", { phone: clean, connection, code: getStatusCode(lastDisconnect) });
+      const code = getStatusCode(lastDisconnect);
+      const errMsg = lastDisconnect?.error?.message || "";
+      console.log("[PAIR_CONN_UPDATE]", { phone: clean, connection, code, errMsg });
 
       if (connection === "connecting") {
         entry.connected = true;
@@ -431,8 +436,6 @@ async function startExtraNumberSession(phone) {
 
       if (connection === "close") {
         entry.connected = false;
-        const code = getStatusCode(lastDisconnect);
-        const errMsg = lastDisconnect?.error?.message || "";
         console.error("[EXTRA_CONN_CLOSE]", { phone: clean, code, errMsg });
         const loggedOut = code === DisconnectReason.loggedOut;
         if (loggedOut) {
@@ -446,7 +449,7 @@ async function startExtraNumberSession(phone) {
       }
     });
 
-    await new Promise((r) => setTimeout(r, 2500));
+    await new Promise((r) => setTimeout(r, 3500));
     if (typeof extraSock.requestPairingCode !== "function") {
       safeCloseSocket(extraSock);
       throw new Error("تعذر طلب كود الاقتران لهذا الرقم");
@@ -471,10 +474,10 @@ async function startExtraNumberSession(phone) {
   } finally {
     setTimeout(() => {
       pairingInProgress = false;
-      if (!mainBotHandedOff && !mainBotStarted && !hasValidCreds(MAIN_AUTH_DIR)) {
+      if (!mainBotHandedOff && !mainBotStarted && !hasValidCreds(MAIN_AUTH_DIR) && extraSessions.size === 0) {
         scheduleMainInit(4000);
       }
-    }, 15000);
+    }, 30000);
   }
 }
 
