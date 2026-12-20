@@ -30,7 +30,7 @@ const ZOMBIE_CHECK_DELAY_MS = 25000;
 const ZOMBIE_PROBE_MS = 12000;
 const MAX_STORE_SIZE = 150;
 const MAX_PENDING_MESSAGES = 50;
-const WA_BROWSER = Browsers.macOS("Desktop");
+const WA_BROWSER = Browsers.ubuntu("Chrome");
 const FALLBACK_WA_VERSION = [2, 3000, 1015901307];
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -529,6 +529,7 @@ export async function createConnection({
       const reason = lastDisconnect?.error?.message || "غير معروف";
       log.warn(`[${botLabel}] ❌ انقطع الاتصال ← الرمز: ${code} | ${reason}`);
 
+      let nextAction = null;
       try {
         if (code === DisconnectReason.loggedOut) {
           log.error(`[${botLabel}] تم تسجيل الخروج — جاري التنظيف التلقائي للجلسة...`);
@@ -543,19 +544,24 @@ export async function createConnection({
 
         if (code === DisconnectReason.badSession) {
           log.error(`[${botLabel}] جلسة تالفة — تنظيف وإعادة الاتصال...`);
-          return reconnect({ wipe: true });
+          nextAction = { wipe: true };
+          return;
         }
 
         if (code === DisconnectReason.restartRequired) {
           log.info(`[${botLabel}] إعادة تشغيل مطلوبة — إعادة الاتصال بالجلسة المحفوظة...`);
-          return reconnect({ resetAttempt: true, delayBeforeMs: RESTART_DELAY_MS });
+          nextAction = { resetAttempt: true, delayBeforeMs: RESTART_DELAY_MS };
+          return;
         }
 
         const nextDelay = getBackoffDelay(_attempt + 1);
         log.info(`[${botLabel}] إعادة الاتصال (المحاولة ${_attempt + 1}) بعد ${Math.round(nextDelay / 1000)} ث...`);
-        reconnect({ delayBeforeMs: nextDelay });
+        nextAction = { delayBeforeMs: nextDelay };
       } finally {
         closeDb();
+        if (nextAction) {
+          setTimeout(() => reconnect(nextAction), 150);
+        }
       }
     }
   });

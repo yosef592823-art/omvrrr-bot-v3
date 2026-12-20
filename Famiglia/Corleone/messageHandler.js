@@ -216,10 +216,11 @@ export async function handleMessage(sock, msg, botLabel = "MAIN") {
     __lockMap.set(__msgLockKey, __now);
   }
 
+  let from = "";
   try {
     if (!msg || !msg.message || !msg.key?.remoteJid) return;
 
-    const from = msg.key.remoteJid;
+    from = msg.key.remoteJid;
     if (from === "status@broadcast") return;
 
     const isGroup = from.endsWith("@g.us");
