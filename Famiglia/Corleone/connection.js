@@ -12,7 +12,6 @@ import { mkdir } from "fs/promises";
 import path from "path";
 import fs from "fs";
 import qrcode from "qrcode-terminal";
-import { randomBytes } from "crypto";
 import { log } from "./logger.js";
 import { openDatabase } from "./sqlite.js";
 import { askPairingDetails } from "./prompt.js";
@@ -162,15 +161,6 @@ export async function probeAlive(sock, timeoutMs = ZOMBIE_PROBE_MS) {
       t.unref?.();
     }),
   ]);
-}
-
-const PAIRING_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTVWXYZ";
-
-function generatePairingCode() {
-  const bytes = randomBytes(8);
-  let code = "";
-  for (const byte of bytes) code += PAIRING_ALPHABET[byte % PAIRING_ALPHABET.length];
-  return code;
 }
 
 function importFileAuthIntoDb(sessionDir, writeData, readData) {
@@ -477,7 +467,7 @@ export async function createConnection({
   if (waitingForPairing && phone) {
     await sleep(PAIRING_DELAY_MS);
     try {
-      let code = await sock.requestPairingCode(phone, generatePairingCode());
+      let code = await sock.requestPairingCode(phone);
       code = String(code || "").replace(/[^0-9A-Za-z]/g, "");
       code = code.match(/.{1,4}/g)?.join("-") || code;
       log.pairingCode(code);
