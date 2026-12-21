@@ -1,10 +1,13 @@
 import fs from "fs";
 import path from "path";
+import { jidNormalizedUser } from "@whiskeysockets/baileys";
 
 const BASE_SESSIONS_DIR = process.env.SESSIONS_ROOT
   ? path.resolve(process.env.SESSIONS_ROOT)
   : path.resolve("sessions");
-const PAUSED_FILE = path.join(BASE_SESSIONS_DIR, "paused-phones.json");
+
+const PAUSED_USERS_FILE = path.join(BASE_SESSIONS_DIR, "paused-phones.json");
+const PAUSED_GROUPS_FILE = path.join(BASE_SESSIONS_DIR, "paused-groups.json");
 
 function normalizePhone(raw) {
   let d = String(raw || "").replace(/\D/g, "");
@@ -16,25 +19,77 @@ function extractDigits(val) {
   return String(val || "").split(":")[0].split("@")[0].replace(/\D/g, "");
 }
 
-export function loadPausedPhones() {
+function loadSet(filePath, normalizer = extractDigits) {
   try {
-    if (!fs.existsSync(PAUSED_FILE)) return new Set();
-    const arr = JSON.parse(fs.readFileSync(PAUSED_FILE, "utf8"));
-    return new Set(Array.isArray(arr) ? arr.map(normalizePhone).filter(Boolean) : []);
+    if (!fs.existsSync(filePath)) return new Set();
+    const arr = JSON.parse(fs.readFileSync(filePath, "utf8"));
+    return new Set(Array.isArray(arr) ? arr.map(normalizer).filter(Boolean) : []);
   } catch (_) {
     return new Set();
   }
 }
 
-function savePausedPhones(set) {
+function saveSet(filePath, set) {
   fs.mkdirSync(BASE_SESSIONS_DIR, { recursive: true });
-  fs.writeFileSync(PAUSED_FILE, JSON.stringify([...set], null, 2));
+  fs.writeFileSync(filePath, JSON.stringify([...set], null, 2));
 }
 
-export function isPhonePaused(phone) {
-  const clean = normalizePhone(phone);
-  if (!clean) return false;
-  return loadPausedPhones().has(clean);
+export function loadPausedPhones() {
+  return loadSet(PAUSED_USERS_FILE, extractDigits);
+}
+
+export function loadPausedGroups() {
+  return loadSet(PAUSED_GROUPS_FILE, (jid) => String(jid || "").trim());
+}
+
+export function isPhonePaused(phoneOrCandidates) {
+  const paused = loadPausedPhones();
+  const list = Array.isArray(phoneOrCandidates) ? phoneOrCandidates : [phoneOrCandidates];
+  for (const item of list) {
+    const d = extractDigits(item);
+    const n = normalizePhone(item);
+    if ((d && paused.has(d)) || (n && paused.has(n))) return true;
+  }
+  return false;
+}
+
+export function isGroupPaused(groupJid) {
+  const id = String(groupJid || "").trim();
+  if (!id || !id.endsWith("@g.us")) return false;
+  return loadPausedGroups().has(id);
+}
+
+async function resolveLidToPhone(jid, { sock, resolveLid }) {
+  const raw = String(jid || "");
+  const norm = raw ? jidNormalizedUser(raw) : "";
+  if (!norm) return "";
+  if (!norm.endsWith("@lid")) return normalizePhone(norm) || extractDigits(norm);
+
+  if (typeof resolveLid === "function") {
+    try {
+      const res = await Promise.race([
+        resolveLid(norm),
+        new Promise((r) => setTimeout(() => r(norm), 2000)),
+      ]);
+      const resNorm = jidNormalizedUser(String(res || ""));
+      if (resNorm && !resNorm.endsWith("@lid")) {
+        return normalizePhone(resNorm) || extractDigits(resNorm);
+      }
+    } catch (_) {}
+  }
+
+  const lidMapping = sock?.signalRepository?.lidMapping;
+  if (lidMapping && typeof lidMapping.getPNForLID === "function") {
+    try {
+      const pn = await Promise.race([
+        lidMapping.getPNForLID(norm),
+        new Promise((r) => setTimeout(() => r(null), 2000)),
+      ]);
+      if (pn) return normalizePhone(pn) || extractDigits(pn);
+    } catch (_) {}
+  }
+
+  return extractDigits(norm);
 }
 
 function isSessionLinker({ sock, msg, sender, senderNum, isOwner }) {
@@ -63,78 +118,146 @@ function isSessionLinker({ sock, msg, sender, senderNum, isOwner }) {
   );
 }
 
-function resolveTargetPhone({ from, isGroup, args, msg }) {
-  const ctx =
+function getContextInfo(msg) {
+  return (
     msg?.message?.extendedTextMessage?.contextInfo ||
     msg?.message?.imageMessage?.contextInfo ||
     msg?.message?.videoMessage?.contextInfo ||
     msg?.message?.audioMessage?.contextInfo ||
     msg?.message?.documentMessage?.contextInfo ||
-    {};
+    {}
+  );
+}
 
-  // 1) لو في ريبلاي على رسالة
+async function resolveTarget({ sock, resolveLid, from, isGroup, args, msg }) {
+  const ctx = getContextInfo(msg);
+
+  // 1) ريبلاي على رسالة شخص -> إيقاف/تشغيل الشخص
   if (ctx.participant) {
-    const p = normalizePhone(ctx.participant);
-    if (p) return p;
+    const rawTarget = ctx.participant;
+    const rawDigits = extractDigits(rawTarget);
+    const resolvedPhone = await resolveLidToPhone(rawTarget, { sock, resolveLid });
+    const normalizedPhone = normalizePhone(resolvedPhone || rawTarget);
+    const all = [...new Set([normalizedPhone, resolvedPhone, rawDigits].filter(Boolean))];
+    return {
+      type: "user",
+      primary: normalizedPhone || resolvedPhone || rawDigits,
+      all,
+    };
   }
 
-  // 2) لو في منشن
+  // 2) منشن شخص -> إيقاف/تشغيل الشخص
   if (Array.isArray(ctx.mentionedJid) && ctx.mentionedJid[0]) {
-    const m = normalizePhone(ctx.mentionedJid[0]);
-    if (m) return m;
+    const rawTarget = ctx.mentionedJid[0];
+    const rawDigits = extractDigits(rawTarget);
+    const resolvedPhone = await resolveLidToPhone(rawTarget, { sock, resolveLid });
+    const normalizedPhone = normalizePhone(resolvedPhone || rawTarget);
+    const all = [...new Set([normalizedPhone, resolvedPhone, rawDigits].filter(Boolean))];
+    return {
+      type: "user",
+      primary: normalizedPhone || resolvedPhone || rawDigits,
+      all,
+    };
   }
 
-  // 3) لو كاتب رقم صريح في الأمر (اختياري)
+  // 3) رقم مكتوب يدويًا (لو ينتهي بـ @g.us يبقى جروب)
   if (args?.[0]) {
-    const a = normalizePhone(args.join(""));
-    if (a) return a;
+    const argStr = String(args.join("")).trim();
+    if (argStr.endsWith("@g.us")) {
+      return { type: "group", primary: argStr, all: [argStr] };
+    }
+    const rawDigits = extractDigits(argStr);
+    const normalizedPhone = normalizePhone(argStr);
+    const all = [...new Set([normalizedPhone, rawDigits].filter(Boolean))];
+    if (all.length) {
+      return { type: "user", primary: normalizedPhone || rawDigits, all };
+    }
   }
 
-  // 4) لو شات خاص (مش جروب)
+  // 4) داخل جروب بدون ريبلاي/منشن/رقم -> إيقاف/تشغيل الجروب نفسه
+  if (isGroup && String(from || "").endsWith("@g.us")) {
+    return { type: "group", primary: from, all: [from] };
+  }
+
+  // 5) شات خاص -> إيقاف/تشغيل صاحب الشات
   if (!isGroup && from && !String(from).endsWith("@g.us")) {
-    const dm = normalizePhone(from);
-    if (dm) return dm;
+    const rawDigits = extractDigits(from);
+    const resolvedPhone = await resolveLidToPhone(from, { sock, resolveLid });
+    const normalizedPhone = normalizePhone(resolvedPhone || from);
+    const all = [...new Set([normalizedPhone, resolvedPhone, rawDigits].filter(Boolean))];
+    return {
+      type: "user",
+      primary: normalizedPhone || resolvedPhone || rawDigits,
+      all,
+    };
   }
 
-  return "";
+  return { type: "", primary: "", all: [] };
 }
 
 export default {
-  name: ["وقفو", "شغلو", "الموقوفين"],
-  description: "إيقاف أو تشغيل استقبال الأوامر من الشات أو بالريبلاي لصاحب الجلسة",
+  name: ["وقفو", "شغلو", "الموقوفين", "الموقوفون"],
+  description: "إيقاف أو تشغيل الأوامر للأفراد أو للمجموعة كاملة",
   category: "البوتات الأساسية",
   ownerOnly: false,
-  async run({ sock, cmdName, from, isGroup, args, msg, sender, senderNum, isOwner, reply }) {
+  async run({ sock, resolveLid, cmdName, from, isGroup, args, msg, sender, senderNum, isOwner, reply }) {
     if (!isSessionLinker({ sock, msg, sender, senderNum, isOwner })) {
       return await reply("❌ هذا الأمر مخصص لصاحب الجلسة المرتبطة فقط.");
     }
 
     const cmd = String(cmdName || "").toLowerCase();
-    const paused = loadPausedPhones();
+    const pausedUsers = loadPausedPhones();
+    const pausedGroups = loadPausedGroups();
 
-    if (cmd === "الموقوفين") {
-      if (paused.size === 0) return await reply("✅ لا توجد أرقام موقوفة حالياً.");
-      return await reply("⏸️ *الأرقام الموقوفة:*\n" + [...paused].map((n) => `• ${n}`).join("\n"));
+    if (cmd === "الموقوفين" || cmd === "الموقوفون") {
+      const lines = [];
+      if (pausedGroups.size > 0) {
+        lines.push("*المجموعات الموقوفة:*");
+        for (const g of pausedGroups) lines.push(`• ${g}`);
+      }
+      if (pausedUsers.size > 0) {
+        lines.push("*الأرقام الموقوفة:*");
+        for (const u of pausedUsers) lines.push(`• ${u}`);
+      }
+      if (!lines.length) return await reply("✅ لا توجد أرقام أو مجموعات موقوفة حالياً.");
+      return await reply("⏸️ " + lines.join("\n"));
     }
 
-    const target = resolveTargetPhone({ from, isGroup, args, msg });
-    if (!target) {
-      return await reply("⚠️ اعمل ريبلاي على رسالة الشخص واكتب *.وقفو* أو اكتب الأمر جوه الشات الخاص بتاعه.");
+    const target = await resolveTarget({ sock, resolveLid, from, isGroup, args, msg });
+    if (!target.primary) {
+      return await reply("⚠️ اعمل ريبلاي على رسالة الشخص أو اكتب *.وقفو* داخل الجروب أو الشات الخاص.");
+    }
+
+    if (target.type === "group") {
+      if (cmd === "وقفو") {
+        pausedGroups.add(target.primary);
+        saveSet(PAUSED_GROUPS_FILE, pausedGroups);
+        return await reply("⏸️ تم إيقاف استقبال الأوامر في هذه المجموعة.");
+      }
+      if (cmd === "شغلو") {
+        if (!pausedGroups.has(target.primary)) {
+          return await reply("ℹ️ هذه المجموعة شغالة أصلاً ومش موقوفة.");
+        }
+        pausedGroups.delete(target.primary);
+        saveSet(PAUSED_GROUPS_FILE, pausedGroups);
+        return await reply("▶️ تم تشغيل استقبال الأوامر في هذه المجموعة.");
+      }
     }
 
     if (cmd === "وقفو") {
-      paused.add(target);
-      savePausedPhones(paused);
-      return await reply(`⏸️ تم إيقاف *${target}* عن تنفيذ الأوامر.`);
+      for (const id of target.all) pausedUsers.add(id);
+      saveSet(PAUSED_USERS_FILE, pausedUsers);
+      return await reply(`⏸️ تم إيقاف *${target.primary}* عن تنفيذ الأوامر.`);
     }
 
     if (cmd === "شغلو") {
-      if (!paused.has(target)) {
-        return await reply(`ℹ️ *${target}* شغال أصلاً ومش موقوف.`);
+      const existed = target.all.some((id) => pausedUsers.has(id));
+      if (!existed) {
+        return await reply(`ℹ️ *${target.primary}* شغال أصلاً ومش موقوف.`);
       }
-      paused.delete(target);
-      savePausedPhones(paused);
-      return await reply(`▶️ تم تشغيل *${target}* ورجع يستقبل الأوامر.`);
+      for (const id of target.all) pausedUsers.delete(id);
+      saveSet(PAUSED_USERS_FILE, pausedUsers);
+      return await reply(`▶️ تم تشغيل *${target.primary}* ورجع يستقبل الأوامر.`);
     }
   },
 };
