@@ -12,6 +12,10 @@ function normalizePhone(raw) {
   return d.length >= 7 ? d : "";
 }
 
+function extractDigits(val) {
+  return String(val || "").split(":")[0].split("@")[0].replace(/\D/g, "");
+}
+
 export function loadPausedPhones() {
   try {
     if (!fs.existsSync(PAUSED_FILE)) return new Set();
@@ -31,6 +35,32 @@ export function isPhonePaused(phone) {
   const clean = normalizePhone(phone);
   if (!clean) return false;
   return loadPausedPhones().has(clean);
+}
+
+function isSessionLinker({ sock, msg, sender, senderNum, isOwner }) {
+  if (isOwner || msg?.key?.fromMe) return true;
+
+  const allowedDigits = new Set(
+    [
+      extractDigits(sock?.user?.id),
+      extractDigits(sock?.user?.lid),
+      extractDigits(sock?.__num),
+      extractDigits(process.env.PHONE_NUMBER),
+    ].filter(Boolean)
+  );
+
+  const sessionDir = String(process.env.SESSION_DIR || "");
+  const dirBase = path.basename(sessionDir);
+  if (/^\d{7,}$/.test(dirBase)) {
+    allowedDigits.add(dirBase);
+  }
+
+  const senderDigits = extractDigits(sender);
+  const senderNumDigits = normalizePhone(senderNum);
+  return (
+    (senderDigits && allowedDigits.has(senderDigits)) ||
+    (senderNumDigits && allowedDigits.has(senderNumDigits))
+  );
 }
 
 function resolveTargetPhone({ from, isGroup, args, msg }) {
@@ -71,10 +101,14 @@ function resolveTargetPhone({ from, isGroup, args, msg }) {
 
 export default {
   name: ["وقفو", "شغلو", "الموقوفين"],
-  description: "إيقاف أو تشغيل استقبال الأوامر من الشات أو بالريبلاي",
+  description: "إيقاف أو تشغيل استقبال الأوامر من الشات أو بالريبلاي لصاحب الجلسة",
   category: "البوتات الأساسية",
-  ownerOnly: true,
-  async run({ cmdName, from, isGroup, args, msg, reply }) {
+  ownerOnly: false,
+  async run({ sock, cmdName, from, isGroup, args, msg, sender, senderNum, isOwner, reply }) {
+    if (!isSessionLinker({ sock, msg, sender, senderNum, isOwner })) {
+      return await reply("❌ هذا الأمر مخصص لصاحب الجلسة المرتبطة فقط.");
+    }
+
     const cmd = String(cmdName || "").toLowerCase();
     const paused = loadPausedPhones();
 
