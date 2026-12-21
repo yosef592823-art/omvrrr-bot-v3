@@ -145,7 +145,7 @@ async function sendMonitor(sock, groupJid, text, mentions) {
   }
 
   const groupLabel = await getGroupLabel(sock, groupJid);
-  const fullText = `${text}\n📌 المجموعة: ${groupJid}`;
+  const fullText = `${text}\n📌 المجموعة: *${groupLabel}*`;
   const cleanMentions = [...new Set((mentions || []).filter(Boolean))];
 
   const image = await groupImage(sock, groupJid);
