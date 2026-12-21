@@ -399,7 +399,9 @@ export async function handleMessage(sock, msg, botLabel = "MAIN") {
   } catch (err) {
     const errMsg = String(err?.message || err || "");
     log.error(`[${botLabel}] خطأ في handleMessage: ${errMsg}`, "messageHandler.js", err?.stack);
+    if (/forbidden/i.test(errMsg) && from && typeof sock?.sendMessage === "function") {
       try {
+        await sock.sendMessage(from, { text: "⚠️ تعذّر تنفيذ الأمر (forbidden): قد يفتقر البوت لصلاحية الإشراف أو يكون الإجراء مرفوضاً في هذه المحادثة." }, msg?.key ? { quoted: msg } : {});
       } catch {}
     }
   }
