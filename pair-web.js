@@ -260,15 +260,15 @@ function scheduleMainInit(delayMs = 3000) {
   }, delayMs);
 }
 
-async function waitForSocketReady(targetSock, timeoutMs = 15000) {
+async function waitForSocketReady(targetSock, timeoutMs = 20000) {
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
     const ws = targetSock?.ws;
     if (ws && (ws.readyState === 1 || ws.isOpen)) {
-      await new Promise((r) => setTimeout(r, 1200));
+      await new Promise((r) => setTimeout(r, 2500));
       return true;
     }
-    await new Promise((r) => setTimeout(r, 300));
+    await new Promise((r) => setTimeout(r, 400));
   }
   return false;
 }
@@ -353,6 +353,18 @@ async function attachExtraNumberSocket(clean, dir, entry, attempt = 0, requestCo
   entry.sock = extraSock;
   extraSock.ev.on("creds.update", saveCreds);
 
+  const pairTimeout = setTimeout(() => {
+    if (extraSessions.get(clean) === entry && !entry.connected && entry.waitingPairingInput) {
+      console.warn("[PAIR_TIMEOUT] Pairing hung, cleaning up", clean);
+      safeCloseSocket(extraSock);
+      entry.waitingPairingInput = false;
+      entry.pairingCode = null;
+      if (activePhone === clean) clearPairingCodeValue();
+      extraSessions.delete(clean);
+    }
+  }, CODE_TTL_MS);
+  pairTimeout.unref?.();
+
   extraSock.ev.on("connection.update", async ({ connection, lastDisconnect }) => {
     if (extraSessions.get(clean) !== entry || entry.sock !== extraSock) return;
 
@@ -366,6 +378,7 @@ async function attachExtraNumberSocket(clean, dir, entry, attempt = 0, requestCo
     }
 
     if (connection === "open") {
+      clearTimeout(pairTimeout);
       entry.connected = true;
       entry.waitingPairingInput = false;
       entry.qr = null;
@@ -383,6 +396,7 @@ async function attachExtraNumberSocket(clean, dir, entry, attempt = 0, requestCo
     }
 
     if (connection === "close") {
+      clearTimeout(pairTimeout);
       entry.connected = false;
       console.error("[EXTRA_CONN_CLOSE]", { phone: clean, code, errMsg, attempt });
       safeCloseSocket(extraSock);
@@ -390,33 +404,43 @@ async function attachExtraNumberSocket(clean, dir, entry, attempt = 0, requestCo
       if (code === DisconnectReason.loggedOut) {
         entry.waitingPairingInput = false;
         entry.pairingCode = null;
-        entry.status = "كود";
+        if (activePhone === clean) clearPairingCodeValue();
+        extraSessions.delete(clean);
         try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) {}
         return;
       }
 
       const needsRestart = code === DisconnectReason.restartRequired || code === 515;
-      if (needsRestart && attempt < 3 && !entry.codeRequested) {
+      if (needsRestart && attempt < 2) {
         setTimeout(() => {
           if (extraSessions.get(clean) !== entry) return;
           attachExtraNumberSocket(clean, dir, entry, attempt + 1, false).catch(() => {});
-        }, 1800);
+        }, 2000);
+      } else {
+        entry.waitingPairingInput = false;
+        entry.pairingCode = null;
+        if (activePhone === clean) clearPairingCodeValue();
+        extraSessions.delete(clean);
       }
     }
   });
 
   if (requestCodeAfterConnect) {
-    await waitForSocketReady(extraSock, 15000);
-    if (typeof extraSock.requestPairingCode !== "function") {
+    const ready = await waitForSocketReady(extraSock, 20000);
+    if (!ready || typeof extraSock.requestPairingCode !== "function") {
+      clearTimeout(pairTimeout);
       safeCloseSocket(extraSock);
-      throw new Error("تعذر طلب كود الاقتران لهذا الرقم");
+      extraSessions.delete(clean);
+      throw new Error("تعذر تجهيز اتصال الربط مع واتساب، حاول مرة أخرى");
     }
 
     entry.codeRequested = true;
     const rawCode = await extraSock.requestPairingCode(clean);
     const formattedCode = formatPairingCode(rawCode);
     if (!formattedCode) {
+      clearTimeout(pairTimeout);
       safeCloseSocket(extraSock);
+      extraSessions.delete(clean);
       throw new Error("لم يتم إرجاع كود صحيح");
     }
 
