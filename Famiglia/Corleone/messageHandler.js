@@ -1,4 +1,4 @@
-import config from "./settings.js";
+﻿import config from "./settings.js";
 import { log } from "./logger.js";
 import { getPlugins, loadPlugins } from "./pluginLoader.js";
 import { db } from "../database/db.js";
