@@ -9,6 +9,29 @@ const MAX_KNOWN = 500;
 
 const numOf = (jid = "") => String(jid).split("@")[0].split(":")[0];
 const digitsOf = (jid = "") => numOf(jid).replace(/\D/g, "");
+const isLidJid = (jid = "") => String(jid).includes("@lid");
+const isPhoneJid = (jid = "") => String(jid).includes("@s.whatsapp.net") || String(jid).includes("@hosted");
+
+async function lidToPhoneJid(sock, rawJid) {
+  const str = String(rawJid || "").trim();
+  if (!str) return "";
+  if (isPhoneJid(str)) {
+    const d = digitsOf(str);
+    return d.length >= 7 ? `${d}@s.whatsapp.net` : str;
+  }
+  const d = digitsOf(str);
+  if (isLidJid(str) && typeof sock?.signalRepository?.lidMapping?.getPNForLID === "function") {
+    try {
+      const pn = await Promise.race([
+        sock.signalRepository.lidMapping.getPNForLID(`${d}@lid`),
+        new Promise((r) => setTimeout(() => r(null), 2000)),
+      ]);
+      const pnDigits = digitsOf(pn);
+      if (pnDigits.length >= 7) return `${pnDigits}@s.whatsapp.net`;
+    } catch {}
+  }
+  return str;
+}
 
 async function getTargetJid(sock) {
   const candidates = [
@@ -30,13 +53,8 @@ async function getTargetJid(sock) {
     }
 
     if (serverPart === "lid") {
-      if (typeof sock?.signalRepository?.lidMapping?.getPNForLID === "function") {
-        try {
-          const pn = await sock.signalRepository.lidMapping.getPNForLID(`${cleanUser}@lid`);
-          const pnDigits = String(pn || "").split("@")[0].split(":")[0].replace(/\D/g, "");
-          if (pnDigits.length >= 7) return `${pnDigits}@s.whatsapp.net`;
-        } catch {}
-      }
+      const resolved = await lidToPhoneJid(sock, `${cleanUser}@lid`);
+      if (isPhoneJid(resolved)) return resolved;
       if (cleanUser) return `${cleanUser}@lid`;
     }
 
@@ -59,30 +77,41 @@ async function getGroupLabel(sock, groupJid) {
 
 async function resolveParticipantJid(sock, groupJid, rawJid) {
   if (!rawJid) return null;
-  if (!groupJid || typeof sock?.groupMetadata !== "function") return rawJid;
-  try {
-    const now = Date.now();
-    let meta = groupMetaCache.get(groupJid);
-    if (!meta || now - meta.ts > 60000) {
-      const fetched = await sock.groupMetadata(groupJid);
-      if (fetched?.participants) {
-        meta = { ts: now, participants: fetched.participants };
-        groupMetaCache.set(groupJid, meta);
+  const targetDigits = digitsOf(rawJid);
+
+  if (groupJid && typeof sock?.groupMetadata === "function") {
+    try {
+      const now = Date.now();
+      let meta = groupMetaCache.get(groupJid);
+      if (!meta || now - meta.ts > 60000) {
+        const fetched = await sock.groupMetadata(groupJid);
+        if (fetched?.participants) {
+          meta = { ts: now, participants: fetched.participants };
+          groupMetaCache.set(groupJid, meta);
+        }
       }
-    }
-    const participants = meta?.participants || [];
-    const targetDigits = digitsOf(rawJid);
-    for (const p of participants) {
-      const ids = [p?.id, p?.lid, p?.jid].filter(Boolean);
-      if (ids.includes(rawJid)) {
-        return p.id || p.lid || rawJid;
+      const participants = meta?.participants || [];
+      for (const p of participants) {
+        const ids = [p?.jid, p?.phoneNumber, p?.id, p?.lid].filter(Boolean);
+        const matched =
+          ids.includes(rawJid) ||
+          (targetDigits && ids.some((id) => digitsOf(id) === targetDigits));
+        if (!matched) continue;
+
+        const phoneCandidate = [p?.jid, p?.phoneNumber, p?.id].find((id) => isPhoneJid(id));
+        if (phoneCandidate) {
+          const d = digitsOf(phoneCandidate);
+          if (d.length >= 7) return `${d}@s.whatsapp.net`;
+        }
+        const lidCandidate = [p?.lid, p?.id].find((id) => isLidJid(id));
+        if (lidCandidate) {
+          return await lidToPhoneJid(sock, lidCandidate);
+        }
       }
-      if (targetDigits && ids.some((id) => digitsOf(id) === targetDigits)) {
-        return p.id || p.lid || rawJid;
-      }
-    }
-  } catch {}
-  return rawJid;
+    } catch {}
+  }
+
+  return await lidToPhoneJid(sock, rawJid);
 }
 
 /** يجلب صورة المجموعة المراقَبة، ويعود إلى صور البوت عند تعذّرها. */
@@ -141,7 +170,7 @@ async function sendMonitor(sock, groupJid, text, mentions) {
 function jidOf(p) {
   if (!p) return null;
   if (typeof p === "string") return p;
-  return p.id || p.jid || p.participant || p.participantAlt || null;
+  return p.jid || p.phoneNumber || p.id || p.lid || p.participant || p.participantAlt || null;
 }
 
 function remember(groupJid, patch) {
