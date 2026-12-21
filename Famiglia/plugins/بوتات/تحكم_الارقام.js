@@ -92,6 +92,47 @@ async function resolveLidToPhone(jid, { sock, resolveLid }) {
   return extractDigits(norm);
 }
 
+async function formatPausedUserForDisplay(rawId, { sock, resolveLid }) {
+  const str = String(rawId || "").trim();
+  if (!str) return "";
+
+  const digits = extractDigits(str);
+  const normalized = normalizePhone(str);
+
+  if (normalized && !str.endsWith("@lid")) {
+    return normalized;
+  }
+
+  const lidJid = str.includes("@") ? jidNormalizedUser(str) : `${digits}@lid`;
+  if (typeof resolveLid === "function") {
+    try {
+      const resolved = await Promise.race([
+        resolveLid(lidJid),
+        new Promise((r) => setTimeout(() => r(null), 1500)),
+      ]);
+      const resStr = String(resolved || "");
+      const resNorm = normalizePhone(resStr);
+      if (resNorm && !resStr.endsWith("@lid")) {
+        return resNorm;
+      }
+    } catch (_) {}
+  }
+
+  const lidMapping = sock?.signalRepository?.lidMapping;
+  if (lidMapping && typeof lidMapping.getPNForLID === "function") {
+    try {
+      const pn = await Promise.race([
+        lidMapping.getPNForLID(lidJid),
+        new Promise((r) => setTimeout(() => r(null), 1500)),
+      ]);
+      const pnNorm = normalizePhone(pn);
+      if (pnNorm) return pnNorm;
+    } catch (_) {}
+  }
+
+  return normalized || digits || str;
+}
+
 function isSessionLinker({ sock, msg, sender, senderNum, isOwner }) {
   if (isOwner || msg?.key?.fromMe) return true;
 
@@ -200,9 +241,19 @@ export default {
   description: "إيقاف أو تشغيل الأوامر للأفراد أو للمجموعة كاملة",
   category: "البوتات الأساسية",
   ownerOnly: false,
-  async run({ sock, resolveLid, cmdName, from, isGroup, args, msg, sender, senderNum, isOwner, reply }) {
+  async run({ sock, resolveLid, cmdName, from, isGroup, args, msg, sender, senderNum, isOwner, react, reply }) {
+    const doReact = async (emoji) => {
+      if (typeof react === "function") {
+        await react(emoji);
+        return;
+      }
+      if (msg?.key?.id && typeof sock?.sendMessage === "function") {
+        await sock.sendMessage(from, { react: { text: emoji, key: msg.key } });
+      }
+    };
+
     if (!isSessionLinker({ sock, msg, sender, senderNum, isOwner })) {
-      return await reply("❌ هذا الأمر مخصص لصاحب الجلسة المرتبطة فقط.");
+      return await doReact("❌");
     }
 
     const cmd = String(cmdName || "").toLowerCase();
@@ -216,8 +267,15 @@ export default {
         for (const g of pausedGroups) lines.push(`• ${g}`);
       }
       if (pausedUsers.size > 0) {
-        lines.push("*الأرقام الموقوفة:*");
-        for (const u of pausedUsers) lines.push(`• ${u}`);
+        const displayUsers = new Set();
+        for (const u of pausedUsers) {
+          const formatted = await formatPausedUserForDisplay(u, { sock, resolveLid });
+          if (formatted) displayUsers.add(formatted);
+        }
+        if (displayUsers.size > 0) {
+          lines.push("*الأرقام الموقوفة:*");
+          for (const u of displayUsers) lines.push(`• ${u}`);
+        }
       }
       if (!lines.length) return await reply("✅ لا توجد أرقام أو مجموعات موقوفة حالياً.");
       return await reply("⏸️ " + lines.join("\n"));
@@ -225,39 +283,32 @@ export default {
 
     const target = await resolveTarget({ sock, resolveLid, from, isGroup, args, msg });
     if (!target.primary) {
-      return await reply("⚠️ اعمل ريبلاي على رسالة الشخص أو اكتب *.وقفو* داخل الجروب أو الشات الخاص.");
+      return await doReact("⚠️");
     }
 
     if (target.type === "group") {
       if (cmd === "وقفو") {
         pausedGroups.add(target.primary);
         saveSet(PAUSED_GROUPS_FILE, pausedGroups);
-        return await reply("⏸️ تم إيقاف استقبال الأوامر في هذه المجموعة.");
+        return await doReact("⏸️");
       }
       if (cmd === "شغلو") {
-        if (!pausedGroups.has(target.primary)) {
-          return await reply("ℹ️ هذه المجموعة شغالة أصلاً ومش موقوفة.");
-        }
         pausedGroups.delete(target.primary);
         saveSet(PAUSED_GROUPS_FILE, pausedGroups);
-        return await reply("▶️ تم تشغيل استقبال الأوامر في هذه المجموعة.");
+        return await doReact("▶️");
       }
     }
 
     if (cmd === "وقفو") {
       for (const id of target.all) pausedUsers.add(id);
       saveSet(PAUSED_USERS_FILE, pausedUsers);
-      return await reply(`⏸️ تم إيقاف *${target.primary}* عن تنفيذ الأوامر.`);
+      return await doReact("⏸️");
     }
 
     if (cmd === "شغلو") {
-      const existed = target.all.some((id) => pausedUsers.has(id));
-      if (!existed) {
-        return await reply(`ℹ️ *${target.primary}* شغال أصلاً ومش موقوف.`);
-      }
       for (const id of target.all) pausedUsers.delete(id);
       saveSet(PAUSED_USERS_FILE, pausedUsers);
-      return await reply(`▶️ تم تشغيل *${target.primary}* ورجع يستقبل الأوامر.`);
+      return await doReact("▶️");
     }
   },
 };
