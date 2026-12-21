@@ -1,4 +1,4 @@
-import { log } from "../logger.js";
+﻿import { log } from "../logger.js";
 
 // آخر اسم/وصف معروف لكل مجموعة، لعرض التغيير بصيغة «من ← إلى».
 // الجرد الجماعي (groupFetchAllParticipating) يبثّ بيانات المجموعة كاملة بلا
@@ -145,7 +145,7 @@ async function sendMonitor(sock, groupJid, text, mentions) {
   }
 
   const groupLabel = await getGroupLabel(sock, groupJid);
-  const fullText = `${text}\n📌 المجموعة: *${groupLabel}*`;
+  const fullText = `${text}\n📌 المجموعة: ${groupJid}`;
   const cleanMentions = [...new Set((mentions || []).filter(Boolean))];
 
   const image = await groupImage(sock, groupJid);
@@ -231,7 +231,7 @@ export default {
     const sent = await sendMonitor(
       sock,
       groupJid,
-      `👁️ *مراقبة المجموعة*\n⬆️ *ترقية إلى مشرف*\n👤 الأعضاء: ${who}${resolvedActor ? `\n🛡️ بواسطة: @${numOf(resolvedActor)}` : ""}`,
+      `🛡️ ترقية إشراف (رول)\n👤 العضو: ${who}\n📌 المجموعة: ${groupJid}${resolvedActor ? `\n⚡ بواسطة: @${numOf(resolvedActor)}` : ""}`,
       resolvedActor ? [...list, resolvedActor] : list,
     );
     log.info(`[${botLabel}] المراقبة: ترقية في ${groupJid} (sent=${sent})`);
@@ -251,7 +251,7 @@ export default {
     const sent = await sendMonitor(
       sock,
       groupJid,
-      `👁️ *مراقبة المجموعة*\n⬇️ *خفض من الإشراف*\n👤 الأعضاء: ${who}${resolvedActor ? `\n🛡️ بواسطة: @${numOf(resolvedActor)}` : ""}`,
+      `🛡️ خفض إشراف (رول)\n👤 العضو: ${who}\n📌 المجموعة: ${groupJid}${resolvedActor ? `\n⚡ بواسطة: @${numOf(resolvedActor)}` : ""}`,
       resolvedActor ? [...list, resolvedActor] : list,
     );
     log.info(`[${botLabel}] المراقبة: خفض في ${groupJid} (sent=${sent})`);
