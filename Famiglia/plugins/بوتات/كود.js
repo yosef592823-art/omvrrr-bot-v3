@@ -16,7 +16,7 @@ const SOCKET_LOGGER = pino({ level: "silent" });
 const CODE_TTL_MS = 90000;
 const BASE_SESSIONS_DIR = process.env.SESSIONS_ROOT
   ? path.resolve(process.env.SESSIONS_ROOT)
-  : path.resolve("sessions");
+  : path.resolve(fs.existsSync("/app/sessions") ? "/app/sessions" : "sessions");
 
 function normalizePhone(raw) {
   let d = String(raw || "").replace(/\D/g, "");
@@ -107,15 +107,15 @@ function closeSockSafely(targetSock) {
   } catch (_) {}
 }
 
-async function waitForSocketReady(targetSock, timeoutMs = 15000) {
+async function waitForSocketReady(targetSock, timeoutMs = 20000) {
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
     const ws = targetSock?.ws;
     if (ws && (ws.readyState === 1 || ws.isOpen)) {
-      await new Promise((r) => setTimeout(r, 1200));
+      await new Promise((r) => setTimeout(r, 2500));
       return true;
     }
-    await new Promise((r) => setTimeout(r, 300));
+    await new Promise((r) => setTimeout(r, 400));
   }
   return false;
 }
@@ -129,6 +129,15 @@ function hasCreds(dir) {
   } catch (_) {
     return false;
   }
+}
+
+function prepareFreshSessionDir(sessionDir) {
+  try {
+    if (fs.existsSync(sessionDir) && !hasCreds(sessionDir)) {
+      fs.rmSync(sessionDir, { recursive: true, force: true });
+    }
+  } catch (_) {}
+  fs.mkdirSync(sessionDir, { recursive: true });
 }
 
 async function attachPairingSocket(phone, sessionDir, stateObj, attempt = 0, requestCode = false) {
@@ -149,6 +158,10 @@ async function attachPairingSocket(phone, sessionDir, stateObj, attempt = 0, req
     keepAliveIntervalMs: 15000,
   });
 
+  const prevSock = stateObj.sock;
+  if (prevSock && prevSock !== pairSock) {
+    closeSockSafely(prevSock);
+  }
   stateObj.sock = pairSock;
   pairSock.ev.on("creds.update", saveCreds);
 
@@ -183,7 +196,7 @@ async function attachPairingSocket(phone, sessionDir, stateObj, attempt = 0, req
       }
 
       const needsRestart = code === DisconnectReason.restartRequired || code === 515;
-      if (needsRestart && attempt < 3 && !stateObj.closed && !stateObj.codeRequested) {
+      if (needsRestart && attempt < 2 && !stateObj.closed && !stateObj.codeRequested) {
         setTimeout(() => {
           if (stateObj.closed) return;
           attachPairingSocket(phone, sessionDir, stateObj, attempt + 1, false).catch(() => {});
@@ -193,8 +206,8 @@ async function attachPairingSocket(phone, sessionDir, stateObj, attempt = 0, req
   });
 
   if (requestCode) {
-    await waitForSocketReady(pairSock, 15000);
-    if (typeof pairSock.requestPairingCode !== "function") {
+    const ready = await waitForSocketReady(pairSock, 20000);
+    if (!ready || typeof pairSock.requestPairingCode !== "function") {
       stateObj.closed = true;
       clearTimeout(stateObj.timer);
       activePairings.delete(phone);
@@ -225,9 +238,7 @@ async function generateMainPairingCode(phone) {
   }
 
   const sessionDir = path.join(BASE_SESSIONS_DIR, phone);
-  if (!hasCreds(sessionDir)) {
-    fs.mkdirSync(sessionDir, { recursive: true });
-  }
+  prepareFreshSessionDir(sessionDir);
 
   const stateObj = {
     sock: null,
