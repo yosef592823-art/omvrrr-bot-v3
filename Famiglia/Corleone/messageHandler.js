@@ -9,6 +9,7 @@ import { claimOnce, getLiveSock } from "./subbotManager.js";
 import { extractButtonId } from "./buttons.js";
 import { autoForwardViewOnce } from "../plugins/مجموعات/فضح.js";
 import { isPhonePaused, isGroupPaused } from "../plugins/بوتات/تحكم_الارقام.js";
+import { jidNormalizedUser } from "@whiskeysockets/baileys";
 
 const GROUP_TTL = 5 * 60 * 1000;
 const MAX_GROUP_CACHE = 100;
@@ -89,6 +90,33 @@ function normalizeJid(jid = "") {
 
 function extractPhone(jid = "") {
   return normalizeJid(jid).split("@")[0].replace(/[^0-9]/g, "");
+}
+
+async function resolveLidMappingCandidates(sock, candidates = []) {
+  const out = [...candidates.filter(Boolean)];
+  const lidMapping = sock?.signalRepository?.lidMapping;
+  if (!lidMapping || typeof lidMapping.getPNForLID !== "function") {
+    return out;
+  }
+
+  for (const cand of candidates) {
+    const str = String(cand || "");
+    if (!str) continue;
+    const norm = jidNormalizedUser(str);
+    if (!norm.endsWith("@lid")) continue;
+
+    try {
+      const pn = await Promise.race([
+        lidMapping.getPNForLID(norm),
+        new Promise((r) => setTimeout(() => r(null), 1500)),
+      ]);
+      if (pn) {
+        out.push(pn, extractPhone(pn));
+      }
+    } catch {}
+  }
+
+  return [...new Set(out.filter(Boolean))];
 }
 
 function matchPlugin(plugins, cmdName) {
@@ -258,7 +286,7 @@ export async function handleMessage(sock, msg, botLabel = "MAIN") {
       : [String(config.prefix || ".")];
 
     const usedPrefix = prefixes.find((p) => p && body.startsWith(p));
-    if (usedPrefix) console.error("[DBG-IN]", botLabel, "from="+from, "sender="+senderNum, "body="+body);
+    if (usedPrefix) console.error("[DBG-IN]", botLabel, "from=" + from, "sender=" + senderNum, "body=" + body);
     if (!usedPrefix) return;
 
     const withoutPrefix = body.slice(usedPrefix.length).trim();
@@ -275,15 +303,23 @@ export async function handleMessage(sock, msg, botLabel = "MAIN") {
       plugins = await getPlugins();
     }
     const plugin = matchPlugin(plugins, cmdName);
-    if (usedPrefix) console.error("[DBG-MATCH]", "cmd="+cmdName, "matched="+Boolean(plugin), "size="+(plugins?.size ?? 0));
+    if (usedPrefix) console.error("[DBG-MATCH]", "cmd=" + cmdName, "matched=" + Boolean(plugin), "size=" + (plugins?.size ?? 0));
     if (!plugin) return;
 
     const isControlCmd = /^(وقفو|شغلو|الموقوفين|الموقوفون)$/i.test(cmdName);
-    if (!isOwner && isGroup && isGroupPaused(from) && !isControlCmd) {
+    if (!isControlCmd && isGroup && isGroupPaused(from)) {
       return;
     }
 
-    if (!isOwner && (senderNum || sender) && isPhonePaused([senderNum, sender]) && !isControlCmd) {
+    const candidateIds = await resolveLidMappingCandidates(sock, [
+      sender,
+      senderNum,
+      msg?.key?.participant,
+      msg?.key?.participantAlt,
+      msg?.key?.remoteJidAlt,
+    ]);
+
+    if (!isControlCmd && candidateIds.length && isPhonePaused(candidateIds)) {
       return await sock.sendMessage(
         from,
         { text: "⏸️ هذا الرقم موقوف من استخدام أوامر البوت." },
