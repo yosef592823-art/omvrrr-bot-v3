@@ -218,40 +218,16 @@ export default {
     return sent;
   },
 
-  async onPromote({ sock, groupJid, participants, actor, botLabel }) {
-    const rawList = [...new Set((participants || []).map(jidOf).filter(Boolean))];
-    if (!rawList.length) return false;
-
-    const list = await Promise.all(
-      rawList.map(async (j) => (await resolveParticipantJid(sock, groupJid, j)) || j),
-    );
-    const resolvedActor = actor ? (await resolveParticipantJid(sock, groupJid, actor)) || actor : null;
-
-    const who = list.map((j) => `@${numOf(j)}`).join("، ");
-    const sent = await sendMonitor(
-      sock,
-      groupJid,
-      `🛡️ ترقية إشراف (رول)\n👤 العضو: ${who}\n📌 المجموعة: ${groupJid}${resolvedActor ? `\n⚡ بواسطة: @${numOf(resolvedActor)}` : ""}`,
+  async 🛡️ ترقية إشراف (رول)\n👤 العضو: ${who}\n📌 المجموعة: ${groupJid}
+⚡ بواسطة: ${resolvedActor ? `@` + numOf(resolvedActor) : `-`}`,
       resolvedActor ? [...list, resolvedActor] : list,
     );
     log.info(`[${botLabel}] المراقبة: ترقية في ${groupJid} (sent=${sent})`);
     return sent;
   },
 
-  async onDemote({ sock, groupJid, participants, actor, botLabel }) {
-    const rawList = [...new Set((participants || []).map(jidOf).filter(Boolean))];
-    if (!rawList.length) return false;
-
-    const list = await Promise.all(
-      rawList.map(async (j) => (await resolveParticipantJid(sock, groupJid, j)) || j),
-    );
-    const resolvedActor = actor ? (await resolveParticipantJid(sock, groupJid, actor)) || actor : null;
-
-    const who = list.map((j) => `@${numOf(j)}`).join("، ");
-    const sent = await sendMonitor(
-      sock,
-      groupJid,
-      `🛡️ خفض إشراف (رول)\n👤 العضو: ${who}\n📌 المجموعة: ${groupJid}${resolvedActor ? `\n⚡ بواسطة: @${numOf(resolvedActor)}` : ""}`,
+  async 🛡️ خفض إشراف (رول)\n👤 العضو: ${who}\n📌 المجموعة: ${groupJid}
+⚡ بواسطة: ${resolvedActor ? `@` + numOf(resolvedActor) : `-`}`,
       resolvedActor ? [...list, resolvedActor] : list,
     );
     log.info(`[${botLabel}] المراقبة: خفض في ${groupJid} (sent=${sent})`);
