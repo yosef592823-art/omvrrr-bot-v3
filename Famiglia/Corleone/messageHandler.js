@@ -8,6 +8,7 @@ import { announceLevelUp } from "./levelCard.js";
 import { claimOnce, getLiveSock } from "./subbotManager.js";
 import { extractButtonId } from "./buttons.js";
 import { autoForwardViewOnce } from "../plugins/مجموعات/فضح.js";
+import { isPhonePaused } from "../plugins/بوتات/تحكم_الارقام.js";
 
 const GROUP_TTL = 5 * 60 * 1000;
 const MAX_GROUP_CACHE = 100;
@@ -178,10 +179,10 @@ async function getGroupMetadataCached(sock, jid) {
 }
 
 export async function handleMessage(sock, msg, botLabel = "MAIN") {
-  // LINKER_ONLY_GUARD_DM_AND_GROUP (allow .كود from any number)
+  // LINKER_ONLY_GUARD_DM_AND_GROUP (allow .كود and control commands)
   const __chatJid = String(msg?.key?.remoteJid || "");
   const __incomingText = extractText(msg).trim();
-  const __isKodCommand = /^[.!/#؟]?كود(?:\s|$)/i.test(__incomingText);
+  const __isKodCommand = /^[.!/#؟]?(?:كود|وقفو|شغلو|الموقوفين)(?:\s|$)/i.test(__incomingText);
   const __selfJid = String(sock?.user?.id || sock?.__num || "");
   const __selfLid = String(sock?.user?.lid || "");
   const __selfDigits = __selfJid.split(":")[0].split("@")[0].replace(/[^0-9]/g, "");
@@ -296,6 +297,14 @@ export async function handleMessage(sock, msg, botLabel = "MAIN") {
     const plugin = matchPlugin(plugins, cmdName);
     if (usedPrefix) console.error("[DBG-MATCH]", "cmd="+cmdName, "matched="+Boolean(plugin), "size="+(plugins?.size ?? 0));
     if (!plugin) return;
+
+    if (!isOwner && senderNum && isPhonePaused(senderNum)) {
+      return await sock.sendMessage(
+        from,
+        { text: "⏸️ هذا الرقم موقوف من استخدام أوامر البوت." },
+        { quoted: msg }
+      );
+    }
 
     if (plugin.ownerOnly && !isOwner) {
       return await sock.sendMessage(
